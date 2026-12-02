@@ -1,0 +1,317 @@
+"""Orquestación: forma de onda primero, claqueta para lo que no se pudo sincronizar."""
+
+from __future__ import annotations
+
+import statistics
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Optional
+
+import numpy as np
+
+from . import clapper, waveform
+from .media import MediaInfo, encode_jpeg, grab_frame_rgb, load_audio, probe, scan_folder
+
+ProgressFn = Callable[[float, str], None]
+
+
+@dataclass
+class Settings:
+    mode: str = "auto"                 # "auto" | "waveform" | "clap"
+    wf_accept_ratio: float = 1.6       # pico/2.º pico mínimo para aceptar forma de onda
+    wf_ok_ratio: float = 2.5           # a partir de acá se marca OK (si no, "Revisar")
+    wf_strong_ratio: float = 5.0       # coincidencia tan clara que no hace falta probar más audios
+    clap_search_seconds: float = 45.0  # segundos al inicio (y al final) donde buscar la claqueta
+    clap_accept: float = 0.15          # confianza mínima combinada para aceptar claqueta
+    clap_ok: float = 0.5
+    max_candidates: int = 4            # audios a probar por video en la pasada de claqueta
+    try_tail_slate: bool = True        # buscar claqueta de cola si no hay al inicio
+
+
+@dataclass
+class SyncResult:
+    video: MediaInfo
+    audio: Optional[MediaInfo] = None
+    method: str = "none"               # "waveform" | "clap" | "clap-audio" | "none" | "error"
+    offset: Optional[float] = None     # s del audio externo que coincide con t=0 del video
+    confidence: float = 0.0
+    status: str = "fallo"              # "ok" | "revisar" | "fallo"
+    notes: list[str] = field(default_factory=list)
+    clap_video_time: Optional[float] = None
+    clap_audio_time: Optional[float] = None
+    thumbs: list[tuple[str, bytes]] = field(default_factory=list)
+
+    @property
+    def offset_frames(self) -> Optional[float]:
+        if self.offset is None:
+            return None
+        return self.offset / float(self.video.frame_duration)
+
+
+@dataclass
+class RunOutput:
+    results: list[SyncResult]
+    audios: list[MediaInfo]
+    clock_offset: Optional[float]
+    unused_audio: list[MediaInfo]
+
+
+class Engine:
+    def __init__(self, settings: Settings | None = None, progress: ProgressFn | None = None,
+                 cancel: Callable[[], bool] | None = None):
+        self.s = settings or Settings()
+        self.progress = progress or (lambda p, m: None)
+        self.cancel = cancel or (lambda: False)
+        self._wf_cache: dict[Path, np.ndarray] = {}
+        self._clap_cache: dict[tuple[Path, bool], Optional[clapper.ClapAudio]] = {}
+
+    # ------------------------------------------------------------------ utilidades
+    def _wf(self, path: Path) -> np.ndarray:
+        if path not in self._wf_cache:
+            self._wf_cache[path] = load_audio(path, sr=waveform.SR)
+        return self._wf_cache[path]
+
+    def _audio_clap(self, info: MediaInfo, tail: bool = False) -> Optional[clapper.ClapAudio]:
+        key = (info.path, tail)
+        if key not in self._clap_cache:
+            try:
+                self._clap_cache[key] = clapper.detect_clap_audio(
+                    info.path, self.s.clap_search_seconds, tail=tail, duration=float(info.duration))
+            except Exception:
+                self._clap_cache[key] = None
+        return self._clap_cache[key]
+
+    def _check_cancel(self):
+        if self.cancel():
+            raise InterruptedError("Proceso cancelado")
+
+    # ------------------------------------------------------------------ ejecución
+    def run(self, video_dir: Path, audio_dir: Path) -> RunOutput:
+        self.progress(0.0, "Buscando archivos…")
+        vfiles = scan_folder(Path(video_dir), "video")
+        afiles = scan_folder(Path(audio_dir), "audio")
+        # Si la carpeta de audio es la misma que la de video, no tomar los videos como audio
+        afiles = [a for a in afiles if a not in set(vfiles)]
+        if not vfiles:
+            raise ValueError("No se encontraron videos en la carpeta indicada.")
+        if not afiles:
+            raise ValueError("No se encontraron archivos de audio en la carpeta indicada.")
+
+        total = len(vfiles) + len(afiles)
+        videos: list[MediaInfo] = []
+        audios: list[MediaInfo] = []
+        for i, f in enumerate(vfiles + afiles):
+            self._check_cancel()
+            self.progress(0.10 * i / total, f"Leyendo {f.name}")
+            info = probe(f)
+            (videos if i < len(vfiles) else audios).append(info)
+        audios = [a for a in audios if a.error is None and a.has_audio]
+
+        results = [SyncResult(video=v) for v in videos]
+        for r in results:
+            if r.video.error:
+                r.method, r.status = "error", "fallo"
+                r.notes.append(r.video.error)
+
+        clock_offsets: list[float] = []
+        pending = [r for r in results if r.video.error is None]
+
+        # ---------- Pasada 1: forma de onda
+        if self.s.mode in ("auto", "waveform"):
+            with_audio = [r for r in pending if r.video.has_audio]
+            for i, r in enumerate(with_audio):
+                self._check_cancel()
+                self.progress(0.10 + 0.45 * i / max(1, len(with_audio)), f"Forma de onda: {r.video.name}")
+                self._sync_waveform(r, audios, clock_offsets)
+            for r in pending:
+                if not r.video.has_audio and self.s.mode == "waveform":
+                    r.notes.append("El video no tiene audio propio: requiere modo claqueta o automático.")
+
+        clock = statistics.median(clock_offsets) if clock_offsets else None
+
+        # ---------- Pasada 2: claqueta
+        if self.s.mode in ("auto", "clap"):
+            todo = [r for r in pending if r.offset is None]
+            used = {r.audio.path for r in results if r.audio is not None}
+            for i, r in enumerate(todo):
+                self._check_cancel()
+                self.progress(0.55 + 0.40 * i / max(1, len(todo)), f"Claqueta: {r.video.name}")
+                self._sync_clap(r, audios, clock, used)
+                if r.audio is not None:
+                    used.add(r.audio.path)
+
+        self.progress(0.97, "Preparando resultados…")
+        used_paths = {r.audio.path for r in results if r.audio is not None and r.offset is not None}
+        unused = [a for a in audios if a.path not in used_paths]
+        self.progress(1.0, "Listo")
+        return RunOutput(results=results, audios=audios, clock_offset=clock, unused_audio=unused)
+
+    # ------------------------------------------------------------------ forma de onda
+    def _expected_d(self, v: MediaInfo, a: MediaInfo, clock: Optional[float]) -> Optional[float]:
+        """Desfase esperado (s del audio en t=0 del video) según la fecha de grabación."""
+        if v.creation_time is None or a.creation_time is None:
+            return None
+        return (v.creation_time - (clock or 0.0)) - a.creation_time
+
+    def _sync_waveform(self, r: SyncResult, audios: list[MediaInfo], clock_offsets: list[float]):
+        v = r.video
+        try:
+            cam = self._wf(v.path)
+        except Exception as e:
+            r.notes.append(f"No se pudo leer el audio de cámara: {e}")
+            return
+        if cam.size == 0 or float(np.sqrt(np.mean(cam ** 2))) < 1e-4:
+            r.notes.append("El audio de cámara está mudo.")
+            return
+        clock = statistics.median(clock_offsets) if clock_offsets else None
+
+        def distance(a: MediaInfo) -> float:
+            d = self._expected_d(v, a, clock)
+            if d is None:
+                return 0.0
+            # distancia de d al intervalo [−dur_video, dur_audio]
+            return max(0.0, -float(v.duration) - d, d - float(a.duration))
+
+        best: tuple[float, MediaInfo, waveform.WaveformResult] | None = None
+        for a in sorted(audios, key=distance):
+            self._check_cancel()
+            try:
+                res = waveform.correlate(cam, self._wf(a.path))
+            except Exception:
+                continue
+            if res is None or not waveform.overlap_ok(res.offset, float(v.duration), float(a.duration)):
+                continue
+            if best is None or res.ratio > best[0]:
+                best = (res.ratio, a, res)
+            if res.ratio >= self.s.wf_strong_ratio:
+                break
+        if best is None or best[0] < self.s.wf_accept_ratio:
+            ratio = f"{best[0]:.2f}" if best else "—"
+            r.notes.append(f"Forma de onda sin coincidencia clara (relación de pico {ratio}).")
+            return
+        ratio, a, res = best
+        r.audio, r.offset, r.method = a, float(res.offset), "waveform"
+        r.confidence = float(np.clip((ratio - 1.0) / (self.s.wf_ok_ratio * 2 - 1.0), 0, 1))
+        r.status = "ok" if ratio >= self.s.wf_ok_ratio else "revisar"
+        r.notes.append(f"Relación de pico {ratio:.1f}.")
+        if v.creation_time is not None and a.creation_time is not None:
+            clock_offsets.append(v.creation_time - (a.creation_time + r.offset))
+
+    # ------------------------------------------------------------------ claqueta
+    def _sync_clap(self, r: SyncResult, audios: list[MediaInfo], clock: Optional[float], used: set[Path]):
+        v = r.video
+        vdur = float(v.duration)
+        if not v.has_video:
+            r.notes.append("El archivo no tiene imagen.")
+            return
+
+        # 1) Cierre de la claqueta en la imagen (cabeza; si no aparece, cola)
+        tail = False
+        vc = None
+        try:
+            vc = clapper.detect_clap_video(v.path, self.s.clap_search_seconds, duration=vdur)
+            if (vc is None or vc.confidence < 0.2) and self.s.try_tail_slate and vdur > self.s.clap_search_seconds:
+                vt = clapper.detect_clap_video(v.path, self.s.clap_search_seconds, tail=True, duration=vdur)
+                if vt is not None and (vc is None or vt.confidence > vc.confidence):
+                    vc, tail = vt, True
+        except Exception as e:
+            r.notes.append(f"No se pudo analizar la imagen: {e}")
+
+        # Golpe en el audio de cámara (si existe): más preciso que la imagen
+        cam_clap = None
+        if v.has_audio:
+            try:
+                cam_clap = clapper.detect_clap_in_signal(
+                    load_audio(v.path, sr=clapper.AUDIO_SR, max_seconds=self.s.clap_search_seconds), clapper.AUDIO_SR)
+            except Exception:
+                cam_clap = None
+
+        if (vc is None or vc.confidence < 0.05) and (cam_clap is None or cam_clap.confidence < 0.4):
+            r.notes.append("No se detectó el cierre de la claqueta.")
+            return
+
+        # 2) Audios candidatos: cercanos en fecha/hora (corrigiendo el reloj), preferentemente no usados
+        def rank(a: MediaInfo) -> float:
+            d = self._expected_d(v, a, clock)
+            gap = 0.0 if d is None else max(0.0, -vdur - d, d - float(a.duration))
+            return gap + (30.0 if a.path in used else 0.0)
+
+        cands = sorted(audios, key=rank)[: self.s.max_candidates]
+
+        best = None  # (score, audio, d, a_clap, v_time, conf, method)
+        for a in cands:
+            self._check_cancel()
+            ac = self._audio_clap(a, tail=tail)
+            if ac is None:
+                continue
+            exp_d = self._expected_d(v, a, clock)
+            a_times = [(ac.time, ac.confidence)] + [(t, ac.confidence * 0.5) for t in ac.candidates[:2]]
+            v_times: list[tuple[float, float, str]] = []
+            if vc is not None:
+                top = vc.scored[0][1] if vc.scored else 1.0
+                v_times += [(t, vc.confidence * (s / top), "clap") for t, s in vc.scored[:3] if s >= 0.3 * top]
+            if cam_clap is not None and cam_clap.confidence >= 0.4:
+                v_times.append((cam_clap.time, cam_clap.confidence, "clap-audio"))
+            for at, aconf in a_times:
+                for vt, vconf, meth in v_times:
+                    d = at - vt
+                    if not waveform.overlap_ok(d, vdur, float(a.duration)):
+                        continue
+                    conf = float(np.sqrt(max(aconf, 0) * max(vconf, 0)))
+                    score = conf
+                    if exp_d is not None and clock is not None:
+                        # Con el reloj calibrado por la forma de onda, la fecha debe coincidir (±15 s)
+                        score *= float(np.exp(-abs(d - exp_d) / 15.0))
+                    if a.path in used:
+                        score *= 0.7
+                    if best is None or score > best[0]:
+                        best = (score, a, d, at, vt, conf, meth)
+
+        if best is None or best[5] < self.s.clap_accept:
+            r.notes.append("No se encontró un audio con golpe de claqueta compatible.")
+            if vc is not None:
+                r.clap_video_time = vc.time
+                r.thumbs = self._thumbs(v, vc)
+            return
+        score, a, d, at, vt, conf, meth = best
+        r.audio, r.offset, r.method, r.confidence = a, float(d), meth, conf
+        r.clap_audio_time, r.clap_video_time = at, vt
+        r.status = "ok" if conf >= self.s.clap_ok else "revisar"
+        if tail:
+            r.notes.append("Claqueta de cola.")
+        if meth == "clap-audio":
+            r.notes.append("Golpe detectado en el audio de cámara.")
+        if vc is not None:
+            r.thumbs = self._thumbs(v, vc, chosen=vt)
+        exp_d = self._expected_d(v, a, clock)
+        if clock is not None and exp_d is not None and abs(d - exp_d) > 30:
+            r.status = "revisar"
+            r.notes.append("La hora de grabación no coincide con el audio elegido.")
+
+    # ------------------------------------------------------------------ miniaturas
+    def _thumbs(self, v: MediaInfo, vc: clapper.ClapVideo, chosen: Optional[float] = None) -> list[tuple[str, bytes]]:
+        t = chosen if chosen is not None else vc.time
+        fd = float(v.frame_duration)
+        out = []
+        for label, tt in (("anterior", t - fd), ("cierre", t), ("siguiente", t + fd)):
+            try:
+                img = grab_frame_rgb(v.path, max(0.0, tt), width=320)
+            except Exception:
+                img = None
+            if img is None:
+                continue
+            img = np.ascontiguousarray(img)
+            if label == "cierre" and abs(t - vc.time) < fd / 2:
+                h, w = img.shape[:2]
+                x, y, bw, bh = vc.box
+                x0, y0 = max(0, int(x * w)), max(0, int(y * h))
+                x1, y1 = min(w - 1, int((x + bw) * w)), min(h - 1, int((y + bh) * h))
+                col = np.array([255, 200, 0], dtype=np.uint8)   # recuadro ámbar
+                img[y0:y0 + 2, x0:x1] = col
+                img[y1 - 1:y1 + 1, x0:x1] = col
+                img[y0:y1, x0:x0 + 2] = col
+                img[y0:y1, x1 - 1:x1 + 1] = col
+            data = encode_jpeg(img)
+            if data:
+                out.append((label, data))
+        return out

@@ -1,0 +1,88 @@
+name: Compilar SincroClap
+
+# Se ejecuta en cada cambio subido al repositorio, o a mano desde la pestaña Actions.
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  compilar:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            sistema: Windows
+          - os: macos-latest          # Mac con Apple Silicon (M1/M2/M3/M4)
+            sistema: Mac
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.sistema }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Compilar (Windows)
+        if: runner.os == 'Windows'
+        run: >
+          pyinstaller --noconfirm --onefile --windowed --name SincroClap
+          --collect-all av --exclude-module tkinter SincroClap.py
+
+      - name: Compilar (Mac)
+        if: runner.os == 'macOS'
+        run: >
+          pyinstaller --noconfirm --windowed --name SincroClap
+          --osx-bundle-identifier ar.edu.eter.sincroclap
+          --collect-all av --exclude-module tkinter SincroClap.py
+
+      - name: Autochequeo del ejecutable (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist\SincroClap.exe" -ArgumentList "--self-test" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "El autochequeo falló (código $($p.ExitCode))" }
+          New-Item -ItemType Directory -Force salida | Out-Null
+          Copy-Item dist\SincroClap.exe salida\SincroClap-Windows.exe
+
+      - name: Autochequeo del ejecutable (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          QT_QPA_PLATFORM=offscreen dist/SincroClap.app/Contents/MacOS/SincroClap --self-test
+          mkdir -p salida
+          ditto -c -k --keepParent dist/SincroClap.app salida/SincroClap-Mac.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SincroClap-${{ matrix.sistema }}
+          path: salida/*
+
+  publicar:
+    needs: compilar
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: descargas
+          merge-multiple: true
+
+      - name: Publicar en "Releases" (siempre la última versión)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release delete ultima-version --yes --cleanup-tag || true
+          gh release create ultima-version descargas/* \
+            --target "${{ github.sha }}" \
+            --title "SincroClap (última versión)" \
+            --notes "Descargá SincroClap-Windows.exe para Windows o SincroClap-Mac.zip para Mac (Apple Silicon). La primera vez, Windows puede mostrar un aviso: Más información → Ejecutar de todos modos. En Mac: clic derecho sobre la app → Abrir."
