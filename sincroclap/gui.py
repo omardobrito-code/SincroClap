@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 
 from . import __version__
 from .engine import Settings
+from . import resolve_script
 from .pipeline import JobOutput, default_out_dir, run_job
 from .report import METHOD_LABEL, STATUS_LABEL
 
@@ -65,6 +66,7 @@ class DropZone(QFrame):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 14, 18, 14)
         self.t = QLabel(title); self.t.setObjectName("dropTitle")
+        self.hint = hint
         self.p = QLabel(hint); self.p.setObjectName("hint"); self.p.setWordWrap(True)
         btn = QPushButton("Elegir carpeta…")
         btn.clicked.connect(self.choose)
@@ -73,7 +75,7 @@ class DropZone(QFrame):
 
     def set_path(self, path: str):
         self.path = path
-        self.p.setText(path or "")
+        self.p.setText(path or self.hint)
         self.p.setObjectName("dropPath" if path else "hint")
         self.setProperty("filled", bool(path))
         for w in (self, self.p):
@@ -238,9 +240,16 @@ class MainWindow(QMainWindow):
         self.summary = QLabel(""); self.summary.setObjectName("hint")
         self.open_report = QPushButton("Abrir informe"); self.open_report.setEnabled(False)
         self.open_folder = QPushButton("Abrir carpeta de salida"); self.open_folder.setEnabled(False)
+        self.resolve_btn = QPushButton("Instalar script en Resolve")
+        self.resolve_btn.setToolTip("Agrega 'SincroClap - Vincular audios' en Workspace → Scripts de DaVinci Resolve,\n"
+                                    "para vincular cada video con sus audios después de importar la línea de tiempo.")
+        self.resolve_btn.clicked.connect(self.install_resolve_script)
+        if resolve_script.is_installed():
+            self.resolve_btn.setText("Script de Resolve instalado ✓")
         self.open_report.clicked.connect(lambda: self._open(self.job.report if self.job else None))
         self.open_folder.clicked.connect(lambda: self._open(self.job.out_dir if self.job else None))
-        end.addWidget(self.summary, 1); end.addWidget(self.open_report); end.addWidget(self.open_folder)
+        end.addWidget(self.summary, 1); end.addWidget(self.resolve_btn)
+        end.addWidget(self.open_report); end.addWidget(self.open_folder)
         lay.addLayout(end)
 
         # Recordar la última sesión
@@ -258,6 +267,22 @@ class MainWindow(QMainWindow):
     def _ready(self, *_):
         if self.vzone.path and self.azone.path:
             self.status.setText("Listo para sincronizar.")
+
+    def install_resolve_script(self):
+        try:
+            p = resolve_script.install()
+        except Exception as e:
+            QMessageBox.warning(self, "No se pudo instalar", f"No se pudo copiar el script:\n{e}")
+            return
+        self.resolve_btn.setText("Script de Resolve instalado ✓")
+        QMessageBox.information(
+            self, "Script instalado",
+            "Listo. En DaVinci Resolve:\n\n"
+            "1. Importá la línea de tiempo (.fcpxml) y dejala abierta.\n"
+            "2. Andá a Workspace → Scripts → SincroClap - Vincular audios.\n\n"
+            "Cada video queda vinculado con sus audios. Si Resolve estaba abierto, reinicialo "
+            "para que aparezca el script.\n\n"
+            f"Se instaló en:\n{p}")
 
     def choose_out(self):
         d = QFileDialog.getExistingDirectory(self, "Carpeta de salida", self.out.text() or self.vzone.path or str(Path.home()))

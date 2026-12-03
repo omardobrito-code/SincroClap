@@ -164,9 +164,9 @@ code {{ font-family:ui-monospace,Menlo,Consolas,monospace; font-size:13px }}
 {f'<h2>Audios sin usar ({len(out.unused_audio)})</h2><ul class="file">{unused}</ul>' if unused else ''}
 <h2>Cómo importar</h2>
 <ol>
-  <li><strong>DaVinci Resolve:</strong> Archivo → Importar → Línea de tiempo… y elegí el <code>.fcpxml</code>. Dejá tildado <em>importar automáticamente los clips al Media Pool</em>.</li>
-  <li><strong>Final Cut Pro:</strong> Archivo → Importar → XML… y elegí el <code>.fcpxml</code>.</li>
-  <li><strong>Premiere Pro:</strong> Archivo → Importar… y elegí el archivo <code>(Premiere).xml</code>. Aparece como una secuencia nueva en el panel Proyecto.</li>
+  <li><strong>DaVinci Resolve:</strong> Archivo → Importar → Línea de tiempo… y elegí el <code>.fcpxml</code>. Dejá tildado <em>importar automáticamente los clips al Media Pool</em>. Para que los audios queden vinculados al video, con la línea de tiempo abierta andá a <strong>Workspace → Scripts → SincroClap - Vincular audios</strong> (el script se instala desde SincroClap con el botón <em>Instalar script en Resolve</em>; también hay una copia en esta carpeta).</li>
+  <li><strong>Final Cut Pro:</strong> Archivo → Importar → XML… y elegí el <code>.fcpxml</code>. Los audios llegan como clips conectados al video y lo siguen al moverlo.</li>
+  <li><strong>Premiere Pro:</strong> Archivo → Importar… y elegí el archivo <code>(Premiere).xml</code>. Aparece como una secuencia nueva, con video y audios ya vinculados.</li>
 </ol>
 <p class="sub">Cada video queda con su audio de cámara y, debajo, cada micrófono en su propia pista (primero el grabador principal, después los grabadores adicionales). Los clips con marcador <strong>REVISAR</strong> o <strong>SIN SINCRONIZAR</strong> son los de esta tabla con ese estado.</p>
 </main></body></html>"""

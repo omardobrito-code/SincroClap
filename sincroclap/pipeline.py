@@ -11,6 +11,7 @@ from typing import Callable, Optional
 from .engine import Engine, RunOutput, Settings
 from .fcpxml import write_fcpxml
 from .report import write_csv, write_html
+from .resolve_script import write_script
 from .xmeml import write_xmeml
 
 FORMATS = ("fcpxml", "premiere")
@@ -59,6 +60,8 @@ def run_job(video_dir: Path, audio_dir: Path, out_dir: Optional[Path] = None,
             write_xmeml(run.results, ppro_path, timeline_name, include_unsynced=include_unsynced)
     except ValueError:          # no hay clips para exportar
         fcp_path = ppro_path = None
+    if fcp_path:
+        write_script(out_dir)          # copia del script de vínculo para Resolve, por si no está instalado
     report = out_dir / "informe_sincro.html"
     csv_path = out_dir / "informe_sincro.csv"
     outputs = [p.name for p in (fcp_path, ppro_path) if p]

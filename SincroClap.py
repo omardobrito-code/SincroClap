@@ -14,6 +14,12 @@ def self_test() -> int:
     from PySide6 import QtWidgets  # noqa: F401
 
     from sincroclap.media import load_audio, probe
+    # Carga todos los módulos de la app (interfaz incluida) para detectar errores de empaquetado
+    from sincroclap import gui, pipeline, xmeml, fcpxml, resolve_script, groups  # noqa: F401
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    w = gui.MainWindow()
+    w.close()
 
     with tempfile.TemporaryDirectory() as d:
         wav = Path(d) / "test.wav"

@@ -48,9 +48,17 @@ Los ejecutables se compilan solos en GitHub cada vez que se sube un cambio al re
 2. Elegí el modo y, si querés, el nombre de la línea de tiempo y la carpeta de salida.
 3. **Sincronizar.**
 4. Importá la línea de tiempo:
-   - **DaVinci Resolve:** Archivo → Importar → Línea de tiempo… y elegí el `.fcpxml`. Dejá tildado *importar los clips al Media Pool*.
+   - **DaVinci Resolve:** Archivo → Importar → Línea de tiempo… y elegí el `.fcpxml`. Dejá tildado *importar los clips al Media Pool*. Después, con la línea de tiempo abierta: **Workspace → Scripts → SincroClap - Vincular audios** (ver abajo).
    - **Final Cut Pro:** Archivo → Importar → XML… y elegí el `.fcpxml`.
    - **Premiere Pro:** Archivo → Importar… y elegí `(Premiere).xml`. Se crea una secuencia nueva.
+
+## Audios vinculados al video
+
+Para que al mover un video sus audios lo sigan:
+
+- **Premiere Pro:** el XML ya trae cada video vinculado (link) con su audio de cámara y todas las pistas sincronizadas.
+- **Final Cut Pro:** los audios llegan como clips conectados al video, que es la forma en que Final Cut los mantiene unidos.
+- **DaVinci Resolve:** el FCPXML no garantiza que Resolve los vincule al importar, así que SincroClap trae un script que lo hace. Instalalo una vez con el botón **Instalar script en Resolve** (si Resolve estaba abierto, reinicialo). Después de importar cada línea de tiempo, andá a **Workspace → Scripts → SincroClap - Vincular audios**. El script vincula cada video con los audios que tiene exactamente debajo y muestra el resultado en Workspace → Console. Está escrito en Lua, que viene incluido en Resolve, así que no requiere instalar nada más. Necesita Resolve 18.5 o posterior. También queda una copia en cada carpeta de resultados, por si preferís copiarlo a mano a la carpeta de scripts de Resolve (`Fusion/Scripts/Utility`).
 
 En la línea de tiempo, cada video queda con su audio de cámara y, debajo, cada micrófono en su propia pista, ya desplazado. Los marcadores indican:
 
