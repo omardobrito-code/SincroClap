@@ -7,8 +7,9 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-from PySide6.QtMultimediaWidgets import QVideoWidget
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
+
+from .monitor import LutSelector, VideoView, WaveformView
 from PySide6.QtWidgets import (
     QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSlider,
     QStackedLayout, QVBoxLayout, QWidget,
@@ -31,10 +32,10 @@ class Preview(QFrame):
         self.player = QMediaPlayer(self)
         self.audio = QAudioOutput(self)
         self.player.setAudioOutput(self.audio)
-        self.video = QVideoWidget(self)
-        self.video.setMinimumHeight(200)
-        self.video.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.player.setVideoOutput(self.video)
+        self.video = VideoView(self)
+        self.sink = QVideoSink(self)
+        self.player.setVideoSink(self.sink)
+        self.sink.videoFrameChanged.connect(self.video.on_frame)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 12, 12, 12)
@@ -45,14 +46,34 @@ class Preview(QFrame):
         lay.addWidget(self.title)
         lay.addWidget(self.info)
 
+        lut_row = QHBoxLayout()
+        lut_row.addWidget(QLabel("LUT de monitor"))
+        self.lut = LutSelector()
+        self.lut.lut_changed.connect(lambda table, _n: self.video.set_lut(table))
+        lut_row.addWidget(self.lut, 1)
+        lay.addLayout(lut_row)
+        try:
+            self.video.set_lut(self.lut.current_table())
+        except Exception:
+            pass
+
         # Video, o un cartel cuando se reproduce solo audio
         self.stack = QStackedLayout()
         self.stack.addWidget(self.video)
-        self.audio_card = QLabel("🎙  Reproduciendo el audio del grabador"); self.audio_card.setAlignment(Qt.AlignCenter)
-        self.audio_card.setObjectName("audioCard")
-        self.stack.addWidget(self.audio_card)
+        self.wave = WaveformView(self)
+        self.wave.seek.connect(lambda ms: self.player.setPosition(ms))
+        self.stack.addWidget(self.wave)
         box = QWidget(); box.setLayout(self.stack)
         lay.addWidget(box, 1)
+
+        # Línea de tiempo del video: forma de onda del audio de cámara + cursor (clic para ir a ese punto)
+        self.vwave = WaveformView(self)
+        self.vwave.setMinimumHeight(46)
+        self.vwave.setMaximumHeight(56)
+        self.vwave.show_title = False
+        self.vwave.seek.connect(lambda ms: self.player.setPosition(ms))
+        self.vwave.setToolTip("Línea de tiempo del video (audio de cámara). Clic o arrastrá para ir a ese punto.")
+        lay.addWidget(self.vwave)
 
         src_row = QHBoxLayout()
         src_row.addWidget(QLabel("Fuente"))
@@ -111,7 +132,8 @@ class Preview(QFrame):
         lay.addLayout(rate)
 
         self.player.positionChanged.connect(self._pos)
-        self.player.durationChanged.connect(lambda d: self.slider.setRange(0, d))
+        self.player.durationChanged.connect(lambda d: (self.slider.setRange(0, d), self.wave.set_duration(d),
+                                                       self.vwave.set_duration(d)))
         self.player.playbackStateChanged.connect(self._state)
         self.player.mediaStatusChanged.connect(self._status)
 
@@ -210,7 +232,14 @@ class Preview(QFrame):
             path = payload[0].path
         self._cur = data
         self.stack.setCurrentIndex(0 if kind == "video" else 1)
-        self.audio_card.setText("🎙  " + ("Audio del archivo" if kind == "file" else "Reproduciendo el audio del grabador"))
+        if kind == "video":
+            self.video.clear()
+            self.vwave.set_file(path, "")
+            clap = self._clap_time()
+            self.vwave.set_markers([(int(clap * 1000), "claqueta")] if clap is not None else [])
+        else:
+            self.wave.set_file(path, path.name)
+        self.vwave.setVisible(kind == "video")
         self._pending = int(max(0.0, video_time + self._offset_of(data)) * 1000)
         self.player.setSource(QUrl.fromLocalFile(str(path)))
 
@@ -225,10 +254,14 @@ class Preview(QFrame):
     def _status(self, st):
         if st in (QMediaPlayer.LoadedMedia, QMediaPlayer.BufferedMedia) and self._pending is not None:
             pos, self._pending = self._pending, None
-            self.player.setPosition(pos)
             if self._autoplay:
                 self._autoplay = False
+                self.player.setPosition(pos)
                 self.player.play()
+            else:
+                # en pausa (no detenido) el reproductor entrega el cuadro al cargar y al saltar
+                self.player.pause()
+                self.player.setPosition(pos)
 
     # ------------------------------------------------------------------ reproducción
     def toggle(self):
@@ -263,6 +296,8 @@ class Preview(QFrame):
         return f"{s // 3600:02d}:{s // 60 % 60:02d}:{s % 60:02d}:{f:02d}"
 
     def _pos(self, ms: int):
+        self.wave.set_position(ms)
+        self.vwave.set_position(ms)
         if not self._seeking:
             self.slider.setValue(ms)
         self.time.setText(self._fmt(ms))
@@ -277,6 +312,7 @@ class Preview(QFrame):
         """Suelta el archivo abierto (Windows no deja renombrar un archivo en reproducción)."""
         self.player.stop()
         self.player.setSource(QUrl())
+        self.video.clear()
 
     # ------------------------------------------------------------------ valoración
     def show_rating(self, rating):

@@ -1,4 +1,4 @@
-# SincroClap 0.7
+# SincroClap 0.8
 
 Sincronización masiva de audio y video para DaVinci Resolve, Premiere Pro y Final Cut Pro (Windows y macOS).
 
@@ -75,6 +75,8 @@ A la derecha de la tabla hay un reproductor. Hacé clic en una fila y el video s
 
 - **⏮ Claqueta:** salta a un segundo antes del golpe para ver la pizarra y escuchar cómo se canta.
 - **◀ 1 fr / 1 fr ▶** (o las flechas del teclado): avanza o retrocede de a un cuadro. **Barra espaciadora:** reproducir / pausar.
+- **Línea de tiempo con cursor:** debajo del video hay una franja con la forma de onda del audio de cámara y el cursor de reproducción (y la claqueta marcada, si se detectó). Clic o arrastrá para ir a ese punto. Al reproducir un audio, se ve su forma de onda completa con el cursor.
+- **LUT de monitor:** desplegable con conversiones técnicas a Rec.709 (ARRI LogC3 y LogC4, Sony S-Log3, Canon Log 2 y 3, Panasonic V-Log, Blackmagic Film Gen 5, RED Log3G10, Fujifilm F-Log y F-Log2, Nikon N-Log, DJI D-Log). Con **Examinar…** cargás cualquier `.cube` (técnico oficial del fabricante o creativo); los que cargues quedan en la lista. El LUT se aplica a cualquier video que previsualices y no modifica los archivos ni las líneas de tiempo exportadas. Las conversiones técnicas incluidas se generan con las curvas y gamas publicadas por cada fabricante: sirven para monitorear; si necesitás el resultado exacto del LUT oficial, descargalo del sitio del fabricante y cargalo con Examinar…
 - **Fuente:** cambia entre el video con su audio de cámara, cada pista del grabador y los grabadores adicionales, manteniendo el mismo instante de la toma.
 - **Escena / Plano / Toma:** corregilos mientras mirás y tocá **Guardar** (o Enter). También sirve para completar los clips sin claqueta.
 

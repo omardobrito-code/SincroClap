@@ -1,0 +1,279 @@
+"""Monitor de video con LUT y vista de forma de onda con cursor, para el panel de previsualización."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+from PySide6.QtCore import QPointF, QRectF, QSettings, Qt, QThread, Signal
+from PySide6.QtGui import QColor, QImage, QPainter, QPen
+from PySide6.QtMultimedia import QVideoFrame
+from PySide6.QtWidgets import QComboBox, QFileDialog, QMessageBox, QSizePolicy, QWidget
+
+from . import lut as lutmod
+from .media import load_audio
+
+
+# ----------------------------------------------------------------------------- monitor
+class VideoView(QWidget):
+    """Dibuja los cuadros del reproductor aplicando el LUT elegido."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumHeight(200)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self._src: Optional[QImage] = None       # último cuadro sin LUT (para re-aplicar en pausa)
+        self._shown: Optional[QImage] = None
+        self.applier = lutmod.LutApplier()
+
+    def set_lut(self, table: Optional[np.ndarray]):
+        self.applier = lutmod.LutApplier(table)
+        self._render()
+
+    def clear(self):
+        self._src = self._shown = None
+        self.update()
+
+    def on_frame(self, frame: QVideoFrame):
+        if not frame.isValid():
+            return
+        img = frame.toImage()
+        if img.isNull():
+            return
+        self._src = img
+        self._render()
+
+    def _render(self):
+        if self._src is None:
+            self.update()
+            return
+        w, h = max(1, self.width()), max(1, self.height())
+        img = self._src.scaled(w, h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        if self.applier.table is not None:
+            img = img.convertToFormat(QImage.Format_RGB888)
+            bw, bh, bpl = img.width(), img.height(), img.bytesPerLine()
+            arr = np.frombuffer(img.constBits(), np.uint8, count=bpl * bh).reshape(bh, bpl)[:, : bw * 3]
+            out = np.ascontiguousarray(self.applier.apply(arr.reshape(bh, bw, 3)))
+            img = QImage(out.data, bw, bh, bw * 3, QImage.Format_RGB888).copy()
+        self._shown = img
+        self.update()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._render()
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#000000"))
+        if self._shown is not None:
+            x = (self.width() - self._shown.width()) // 2
+            y = (self.height() - self._shown.height()) // 2
+            p.drawImage(x, y, self._shown)
+        p.end()
+
+
+class LutSelector(QComboBox):
+    """Desplegable de LUTs: Ninguno, técnicos generados, los cargados por el usuario y «Examinar…».
+    Los cargados quedan en la lista entre sesiones."""
+    lut_changed = Signal(object, str)          # tabla (o None), nombre
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.settings = QSettings("SincroClap", "SincroClap")
+        self._cache: dict[str, np.ndarray] = {}
+        self.setToolTip("LUT del monitor: se aplica a cualquier video que se previsualice.\n"
+                        "Las conversiones técnicas se generan con las curvas publicadas por cada fabricante;\n"
+                        "para el LUT oficial exacto o un LUT creativo, usá «Examinar…» y cargá el .cube.")
+        self._rebuild()
+        last = self.settings.value("lut_actual", "none", str)
+        idx = self.findData(last)
+        self.setCurrentIndex(idx if idx >= 0 else 0)
+        self.currentIndexChanged.connect(self._changed)
+
+    def _user_luts(self) -> list[str]:
+        v = self.settings.value("luts_usuario", [], list) or []
+        return [p for p in v if Path(p).exists()]
+
+    def _rebuild(self):
+        self.blockSignals(True)
+        self.clear()
+        self.addItem("Ninguno", "none")
+        self.insertSeparator(self.count())
+        for i, (name, _c, _g) in enumerate(lutmod.TECHNICAL):
+            self.addItem(name, f"tech:{i}")
+        users = self._user_luts()
+        if users:
+            self.insertSeparator(self.count())
+            for p in users:
+                self.addItem(Path(p).stem, f"file:{p}")
+                self.setItemData(self.count() - 1, p, Qt.ToolTipRole)
+        self.insertSeparator(self.count())
+        self.addItem("Examinar…", "browse")
+        self.blockSignals(False)
+
+    def current_table(self) -> Optional[np.ndarray]:
+        return self._table(self.currentData())
+
+    def _table(self, key: str) -> Optional[np.ndarray]:
+        if not key or key in ("none", "browse"):
+            return None
+        if key not in self._cache:
+            if key.startswith("tech:"):
+                self._cache[key] = lutmod.technical_table(int(key[5:]))
+            elif key.startswith("file:"):
+                self._cache[key] = lutmod.read_cube(Path(key[5:]))
+        return self._cache[key]
+
+    def _changed(self, _i):
+        key = self.currentData()
+        if key == "browse":
+            prev = self.settings.value("lut_actual", "none", str)
+            path, _ = QFileDialog.getOpenFileName(self, "Cargar LUT", self.settings.value("lut_dir", "", str),
+                                                  "LUT (*.cube *.CUBE)")
+            if not path:
+                self.blockSignals(True)
+                idx = self.findData(prev)
+                self.setCurrentIndex(idx if idx >= 0 else 0)
+                self.blockSignals(False)
+                return
+            self.settings.setValue("lut_dir", str(Path(path).parent))
+            users = [p for p in self._user_luts() if p != path] + [path]
+            self.settings.setValue("luts_usuario", users)
+            self._rebuild()
+            key = f"file:{path}"
+            self.blockSignals(True)
+            self.setCurrentIndex(self.findData(key))
+            self.blockSignals(False)
+        try:
+            table = self._table(key)
+        except Exception as e:
+            QMessageBox.warning(self, "LUT", f"No se pudo leer el LUT:\n{e}")
+            self.blockSignals(True); self.setCurrentIndex(0); self.blockSignals(False)
+            key, table = "none", None
+        self.settings.setValue("lut_actual", key)
+        self.lut_changed.emit(table, self.currentText())
+
+
+# ----------------------------------------------------------------------------- forma de onda
+class _PeaksWorker(QThread):
+    done = Signal(object, object)               # ruta, envolvente (2, n)
+
+    def __init__(self, path: Path):
+        super().__init__()
+        self.path = path
+
+    def run(self):
+        try:
+            x = load_audio(self.path, sr=2000)
+        except Exception:
+            x = np.zeros(0, dtype=np.float32)
+        n = 4000                                  # columnas de la envolvente
+        if x.size == 0:
+            env = np.zeros((2, 1), dtype=np.float32)
+        else:
+            k = max(1, x.size // n)
+            m = (x.size // k) * k
+            blocks = x[:m].reshape(-1, k)
+            env = np.stack([blocks.min(axis=1), blocks.max(axis=1)])
+            peak = float(np.max(np.abs(env))) or 1.0
+            env = env / peak
+        self.done.emit(self.path, env)
+
+
+class WaveformView(QWidget):
+    """Forma de onda del archivo con el cursor de reproducción. Clic o arrastre para ir a ese punto."""
+    seek = Signal(int)                         # milisegundos
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumHeight(120)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.setCursor(Qt.PointingHandCursor)
+        self.env: Optional[np.ndarray] = None
+        self.duration_ms = 0
+        self.pos_ms = 0
+        self.title = ""
+        self._path: Optional[Path] = None
+        self._worker: Optional[_PeaksWorker] = None
+        self.markers: list[tuple[int, str]] = []   # (ms, texto), por ejemplo la claqueta
+        self.show_title = True
+
+    def set_file(self, path: Path, title: str):
+        self.title = title
+        if self._path == path and self.env is not None:
+            self.update()
+            return
+        self._path, self.env = path, None
+        self._worker = _PeaksWorker(path)
+        self._worker.done.connect(self._loaded)
+        self._worker.start()
+        self.update()
+
+    def _loaded(self, path, env):
+        if path == self._path:
+            self.env = env
+            self.update()
+
+    def set_markers(self, markers: list[tuple[int, str]]):
+        self.markers = markers
+        self.update()
+
+    def set_duration(self, ms: int):
+        self.duration_ms = max(0, ms)
+        self.update()
+
+    def set_position(self, ms: int):
+        self.pos_ms = ms
+        self.update()
+
+    def _ms_at(self, x: float) -> int:
+        return int(max(0.0, min(1.0, x / max(1, self.width()))) * self.duration_ms)
+
+    def mousePressEvent(self, e):
+        if self.duration_ms:
+            self.seek.emit(self._ms_at(e.position().x()))
+
+    def mouseMoveEvent(self, e):
+        if self.duration_ms and e.buttons() & Qt.LeftButton:
+            self.seek.emit(self._ms_at(e.position().x()))
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, False)
+        r = self.rect()
+        p.fillRect(r, QColor("#111214"))
+        w, h = r.width(), r.height()
+        mid = h / 2
+        p.setPen(QPen(QColor("#2c2d31"), 1))
+        p.drawLine(0, int(mid), w, int(mid))
+        if self.env is None:
+            p.setPen(QColor("#9c9a94"))
+            p.drawText(r, Qt.AlignCenter, "Calculando forma de onda…")
+        else:
+            n = self.env.shape[1]
+            cols = np.linspace(0, n, w + 1).astype(int)
+            p.setPen(QPen(QColor("#c9952f"), 1))
+            amp = (h / 2) * 0.92
+            for x in range(w):
+                a, b = cols[x], max(cols[x] + 1, cols[x + 1])
+                lo = float(self.env[0, a:b].min()) if b <= n else 0.0
+                hi = float(self.env[1, a:b].max()) if b <= n else 0.0
+                p.drawLine(x, int(mid - hi * amp), x, int(mid - lo * amp))
+            if self.duration_ms:
+                done = int(w * self.pos_ms / self.duration_ms)
+                p.fillRect(QRectF(0, 0, done, h), QColor(242, 181, 68, 28))
+        if self.duration_ms:
+            for ms, text in self.markers:
+                mx = w * ms / self.duration_ms
+                p.setPen(QPen(QColor("#6cb5ee"), 1, Qt.DashLine))
+                p.drawLine(QPointF(mx, 0), QPointF(mx, h))
+                p.setPen(QColor("#6cb5ee"))
+                p.drawText(QRectF(mx + 3, h - 16, 90, 14), Qt.AlignLeft | Qt.AlignVCenter, text)
+            x = w * self.pos_ms / self.duration_ms
+            p.setPen(QPen(QColor("#f2b544"), 2))
+            p.drawLine(QPointF(x, 0), QPointF(x, h))
+        if self.title and self.show_title:
+            p.setPen(QColor("#9c9a94"))
+            p.drawText(QRectF(8, 4, w - 16, 18), Qt.AlignLeft | Qt.AlignVCenter, "🎙  " + self.title)
+        p.end()
