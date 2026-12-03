@@ -37,6 +37,7 @@ jobs:
         if: runner.os == 'Windows'
         run: >
           pyinstaller --noconfirm --onefile --windowed --name SincroClap
+          --icon recursos/logo.ico --add-data "sincroclap/logo.png:sincroclap"
           --collect-all av --exclude-module tkinter SincroClap.py
 
       - name: Compilar (Mac)
@@ -44,6 +45,7 @@ jobs:
         run: >
           pyinstaller --noconfirm --windowed --name SincroClap
           --osx-bundle-identifier ar.edu.eter.sincroclap
+          --icon recursos/logo.icns --add-data "sincroclap/logo.png:sincroclap"
           --collect-all av --exclude-module tkinter SincroClap.py
 
       - name: Autochequeo del ejecutable (Windows)

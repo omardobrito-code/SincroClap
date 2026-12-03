@@ -7,7 +7,7 @@ import traceback
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame,
     QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
@@ -149,7 +149,16 @@ class MainWindow(QMainWindow):
         title = QLabel("SincroClap"); title.setObjectName("title")
         sub = QLabel("Sincronización masiva de audio y video para DaVinci Resolve · forma de onda y claqueta")
         sub.setObjectName("subtitle")
-        lay.addWidget(title); lay.addWidget(sub)
+        head = QHBoxLayout(); head.setSpacing(14)
+        logo_path = Path(__file__).with_name("logo.png")
+        if logo_path.exists():
+            logo = QLabel()
+            logo.setPixmap(QIcon(str(logo_path)).pixmap(52, 52))
+            head.addWidget(logo)
+        texts = QVBoxLayout(); texts.setSpacing(2)
+        texts.addWidget(title); texts.addWidget(sub)
+        head.addLayout(texts, 1)
+        lay.addLayout(head)
 
         zones = QHBoxLayout(); zones.setSpacing(14)
         self.vzone = DropZone("🎬  Carpeta de VIDEO", "Arrastrá acá la carpeta con los clips de cámara")
@@ -312,6 +321,9 @@ class MainWindow(QMainWindow):
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("SincroClap")
+    icon = Path(__file__).with_name("logo.png")
+    if icon.exists():
+        app.setWindowIcon(QIcon(str(icon)))
     app.setStyleSheet(STYLE)
     w = MainWindow()
     w.show()
