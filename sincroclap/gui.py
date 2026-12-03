@@ -7,7 +7,7 @@ import sys
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QSettings, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QSplitter, 
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame,
@@ -333,8 +333,9 @@ class MainWindow(QMainWindow):
         self.table = QTableWidget(0, len(COLS))
         self.table.setHorizontalHeaderLabels(COLS)
         self.table.verticalHeader().setVisible(False)
-        self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
-                                   | QAbstractItemView.AnyKeyPressed)
+        # Doble clic o F2 editan conservando el texto; Enter edita con la celda vacía (ver eventFilter).
+        # Escribir letras sueltas ya no abre la edición, así la barra espaciadora no borra el nombre.
+        self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
         self.table.itemChanged.connect(self.on_item_changed)
         self.rows: list = []
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -349,6 +350,7 @@ class MainWindow(QMainWindow):
         self.preview.slate_edited.connect(self.on_preview_slate)
         self.preview.rating_set.connect(self.set_rating)
         self.table.currentCellChanged.connect(self.on_row_selected)
+        self.table.installEventFilter(self)      # barra espaciadora = reproducir / pausa
         split = QSplitter(Qt.Horizontal)
         split.addWidget(self.table)
         split.addWidget(self.preview)
@@ -401,6 +403,29 @@ class MainWindow(QMainWindow):
         self._ready()
         if self.vzone.path or self.azone.path:
             self.load_list()
+
+    def eventFilter(self, obj, ev):
+        # Con una fila seleccionada, la barra espaciadora reproduce / pausa (salvo al editar una celda)
+        if obj is self.table and ev.type() == QEvent.KeyPress and ev.key() == Qt.Key_Space \
+                and not ev.modifiers() and self.table.state() != QAbstractItemView.EditingState:
+            row = self.table.currentRow()
+            if 0 <= row < len(self.rows):
+                if self.preview.result is not self.rows[row]:
+                    self.on_row_selected(row, 0, -1, -1)
+                self.preview.toggle()
+                return True
+        # Enter sobre una celda editable: abre la edición con el texto borrado para escribir el nuevo
+        # (Esc cancela y deja el valor anterior)
+        if obj is self.table and ev.type() == QEvent.KeyPress and ev.key() in (Qt.Key_Return, Qt.Key_Enter) \
+                and not ev.modifiers() and self.table.state() != QAbstractItemView.EditingState:
+            item = self.table.currentItem()
+            if item is not None and item.flags() & Qt.ItemIsEditable:
+                self.table.editItem(item)
+                ed = QApplication.focusWidget()
+                if isinstance(ed, QLineEdit) and ed is not self.table:
+                    ed.clear()
+                return True
+        return super().eventFilter(obj, ev)
 
     # ------------------------------------------------------------------ lista de archivos
     def load_list(self):

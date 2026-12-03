@@ -216,6 +216,7 @@ class Preview(QFrame):
         self._finders = [f for f in getattr(self, "_finders", []) if f.isRunning()]
         f = _ClapFinder(r)
         f.found.connect(self._clap_found)
+        f.finished.connect(lambda f=f: self._finders.remove(f) if f in self._finders else None)
         self._finders.append(f)
         f.start()
 

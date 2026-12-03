@@ -266,9 +266,13 @@ class WaveformView(QWidget):
             self.update()
             return
         self._path, self.env = path, None
-        self._worker = _PeaksWorker(path)
-        self._worker.done.connect(self._loaded)
-        self._worker.start()
+        # los cálculos anteriores siguen hasta terminar: destruir un hilo en marcha cierra la app
+        self._workers = [w for w in getattr(self, "_workers", []) if w.isRunning()]
+        worker = _PeaksWorker(path)
+        worker.done.connect(self._loaded)
+        worker.finished.connect(lambda w=worker: self._workers.remove(w) if w in self._workers else None)
+        self._workers.append(worker)
+        worker.start()
         self.update()
 
     def _loaded(self, path, env):
