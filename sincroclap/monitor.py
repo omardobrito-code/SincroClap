@@ -18,6 +18,7 @@ from .media import load_audio
 # ----------------------------------------------------------------------------- monitor
 class VideoView(QWidget):
     """Dibuja los cuadros del reproductor aplicando el LUT elegido."""
+    double_clicked = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -63,6 +64,14 @@ class VideoView(QWidget):
         super().resizeEvent(e)
         self._render()
 
+    def mouseDoubleClickEvent(self, _e):
+        self.double_clicked.emit()
+
+    def copy_from(self, other: "VideoView"):
+        self.applier = other.applier
+        self._src = other._src
+        self._render()
+
     def paintEvent(self, _e):
         p = QPainter(self)
         p.fillRect(self.rect(), QColor("#000000"))
@@ -71,6 +80,52 @@ class VideoView(QWidget):
             y = (self.height() - self._shown.height()) // 2
             p.drawImage(x, y, self._shown)
         p.end()
+
+
+class FullscreenMonitor(QWidget):
+    """Monitor a pantalla completa. Esc, F o doble clic para salir; espacio y flechas para reproducir."""
+    closed = Signal()
+
+    def __init__(self, preview):
+        super().__init__(None, Qt.Window)
+        self.preview = preview
+        self.setWindowTitle("SincroClap · Monitor")
+        self.setStyleSheet("background: #000;")
+        from PySide6.QtWidgets import QLabel, QVBoxLayout
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        self.video = VideoView(self)
+        self.video.double_clicked.connect(self.close)
+        lay.addWidget(self.video, 1)
+        self.bar = QLabel(self)
+        self.bar.setStyleSheet("background: #000; color: #9c9a94; padding: 6px 14px; font-size: 13px;")
+        lay.addWidget(self.bar)
+        self.setCursor(Qt.ArrowCursor)
+
+    def update_bar(self, timecode: str, name: str, lut: str, playing: bool):
+        state = "⏸" if playing else "▶"
+        self.bar.setText(f"{state}  {timecode}   ·   {name}   ·   LUT: {lut}      "
+                         "Espacio ▶/⏸  ·  ← → cuadro  ·  C claqueta  ·  Esc salir")
+
+    def keyPressEvent(self, e):
+        k = e.key()
+        if k in (Qt.Key_Escape, Qt.Key_F):
+            self.close()
+        elif k == Qt.Key_Space:
+            self.preview.toggle()
+        elif k == Qt.Key_Left:
+            self.preview.step(-1)
+        elif k == Qt.Key_Right:
+            self.preview.step(1)
+        elif k == Qt.Key_C:
+            self.preview.go_clap()
+        else:
+            super().keyPressEvent(e)
+
+    def closeEvent(self, e):
+        self.closed.emit()
+        super().closeEvent(e)
 
 
 class LutSelector(QComboBox):

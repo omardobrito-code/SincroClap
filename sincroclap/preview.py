@@ -9,7 +9,9 @@ from PySide6.QtCore import Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 
-from .monitor import LutSelector, VideoView, WaveformView
+from .monitor import FullscreenMonitor, LutSelector, VideoView, WaveformView
+
+CLAP_PREROLL = 2.0      # segundos antes del golpe a los que salta el botón «Claqueta»
 from PySide6.QtWidgets import (
     QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSlider,
     QStackedLayout, QVBoxLayout, QWidget,
@@ -81,7 +83,7 @@ class Preview(QFrame):
         lut_row = QHBoxLayout()
         lut_row.addWidget(QLabel("LUT de monitor"))
         self.lut = LutSelector()
-        self.lut.lut_changed.connect(lambda table, _n: self.video.set_lut(table))
+        self.lut.lut_changed.connect(self._lut_changed)
         lut_row.addWidget(self.lut, 1)
         lay.addLayout(lut_row)
         try:
@@ -121,7 +123,7 @@ class Preview(QFrame):
         lay.addWidget(self.slider)
 
         ctl = QHBoxLayout(); ctl.setSpacing(6)
-        self.b_clap = QPushButton("⏮ Claqueta"); self.b_clap.setToolTip("Ir a 1 segundo antes del golpe de claqueta")
+        self.b_clap = QPushButton("⏮ Claqueta"); self.b_clap.setToolTip("Ir a 2 segundos antes del golpe de claqueta")
         self.b_prev = QPushButton("◀︎ 1 fr"); self.b_prev.setToolTip("Retroceder un cuadro (tecla ←)")
         self.b_play = QPushButton("▶  Reproducir"); self.b_play.setToolTip("Reproducir / pausar (barra espaciadora)")
         self.b_next = QPushButton("1 fr ▶︎"); self.b_next.setToolTip("Avanzar un cuadro (tecla →)")
@@ -134,6 +136,10 @@ class Preview(QFrame):
             ctl.addWidget(b)
         ctl.addStretch(1)
         ctl.addWidget(self.time)
+        self.b_full = QPushButton("⛶"); self.b_full.setToolTip("Pantalla completa (F o doble clic en el video)")
+        self.b_full.setFixedWidth(40)
+        self.b_full.clicked.connect(self.enter_fullscreen)
+        ctl.addWidget(self.b_full)
         lay.addLayout(ctl)
 
         # Corrección rápida de escena / plano / toma
@@ -170,6 +176,9 @@ class Preview(QFrame):
         self.player.mediaStatusChanged.connect(self._status)
 
         QShortcut(QKeySequence(Qt.Key_Space), self, activated=self.toggle, context=Qt.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence(Qt.Key_F), self, activated=self.enter_fullscreen, context=Qt.WidgetWithChildrenShortcut)
+        self.video.double_clicked.connect(self.enter_fullscreen)
+        self.full: Optional[FullscreenMonitor] = None
         for key, k in (("buena", Qt.Key_B), ("revisar", Qt.Key_R), ("no", Qt.Key_N)):
             QShortcut(QKeySequence(k), self, activated=lambda kk=key: self._rate(kk), context=Qt.WidgetWithChildrenShortcut)
         QShortcut(QKeySequence(Qt.Key_Left), self, activated=lambda: self.step(-1), context=Qt.WidgetWithChildrenShortcut)
@@ -186,7 +195,7 @@ class Preview(QFrame):
     def _find_clap(self, r):
         """Si la claqueta todavía no se conoce, buscarla en segundo plano y habilitar el botón al encontrarla."""
         if r.clap_video_time is not None or getattr(r, "_clap_searched", False):
-            self.b_clap.setToolTip("Ir a 1 segundo antes del golpe de claqueta" if r.clap_video_time is not None
+            self.b_clap.setToolTip("Ir a 2 segundos antes del golpe de claqueta" if r.clap_video_time is not None
                                    else "No se detectó el golpe de claqueta en este video")
             return
         self.b_clap.setToolTip("Buscando la claqueta…")
@@ -203,7 +212,7 @@ class Preview(QFrame):
         if self.result is r:
             ok = r.clap_video_time is not None
             self.b_clap.setEnabled(ok)
-            self.b_clap.setToolTip("Ir a 1 segundo antes del golpe de claqueta" if ok
+            self.b_clap.setToolTip("Ir a 2 segundos antes del golpe de claqueta" if ok
                                    else "No se detectó el golpe de claqueta en este video")
             if ok:
                 self.vwave.set_markers([(int(r.clap_video_time * 1000), "claqueta")])
@@ -340,7 +349,7 @@ class Preview(QFrame):
         t = self._clap_time()
         if t is None:
             return
-        self.player.setPosition(int(max(0.0, t - 1.0 + self._offset_of(self._cur)) * 1000))
+        self.player.setPosition(int(max(0.0, t - CLAP_PREROLL + self._offset_of(self._cur)) * 1000))
         self.player.play()
 
     def _slider_released(self):
@@ -353,14 +362,57 @@ class Preview(QFrame):
         s = int(t)
         return f"{s // 3600:02d}:{s // 60 % 60:02d}:{s % 60:02d}:{f:02d}"
 
+    # ------------------------------------------------------------------ pantalla completa / LUT
+    def _lut_changed(self, table, _name):
+        self.video.set_lut(table)
+        if self.full is not None:
+            self.full.video.set_lut(table)
+            self._update_full_bar()
+
+    def enter_fullscreen(self):
+        if self.result is None or not hasattr(self.result, "video") or self.stack.currentIndex() != 0:
+            return
+        if self.full is not None:
+            self.full.activateWindow()
+            return
+        self.full = FullscreenMonitor(self)
+        self.full.video.copy_from(self.video)
+        self.sink.videoFrameChanged.connect(self.full.video.on_frame)
+        self.full.closed.connect(self._exit_fullscreen)
+        win = self.window().windowHandle()
+        if win is not None and win.screen() is not None:
+            self.full.setScreen(win.screen())
+        self._update_full_bar()
+        self.full.showFullScreen()
+        self.full.activateWindow()
+        self.full.setFocus()
+
+    def _exit_fullscreen(self):
+        if self.full is None:
+            return
+        try:
+            self.sink.videoFrameChanged.disconnect(self.full.video.on_frame)
+        except (RuntimeError, TypeError):
+            pass
+        self.full.deleteLater()
+        self.full = None
+
+    def _update_full_bar(self):
+        if self.full is not None and self.result is not None:
+            self.full.update_bar(self.time.text(), self.title.text(), self.lut.currentText(),
+                                 self.player.playbackState() == QMediaPlayer.PlayingState)
+
     def _pos(self, ms: int):
         self.wave.set_position(ms)
         self.vwave.set_position(ms)
         if not self._seeking:
             self.slider.setValue(ms)
         self.time.setText(self._fmt(ms))
+        if self.full is not None:
+            self._update_full_bar()
 
     def _state(self, st):
+        self._update_full_bar()
         self.b_play.setText("⏸  Pausa" if st == QMediaPlayer.PlayingState else "▶  Reproducir")
 
     def stop(self):
@@ -368,6 +420,8 @@ class Preview(QFrame):
 
     def release(self):
         """Suelta el archivo abierto (Windows no deja renombrar un archivo en reproducción)."""
+        if self.full is not None:
+            self.full.close()
         self.player.stop()
         self.player.setSource(QUrl())
         self.video.clear()
