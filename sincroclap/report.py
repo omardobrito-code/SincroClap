@@ -34,14 +34,27 @@ def _fmt_frames(r: SyncResult) -> str:
     return f"{f:+.2f}"
 
 
+def _audio_cell(r: SyncResult) -> str:
+    if not r.audio:
+        return "—"
+    out = html.escape(r.audio.name)
+    if len(r.audio.members) > 1:
+        out += "<small>" + " · ".join(html.escape(n) for n in r.audio.track_names) + "</small>"
+    for e in r.extras:
+        out += (f'<div class="extra">+ {html.escape(e.audio.name)}'
+                f'<small>grabador adicional · {e.offset:+.4f} s</small></div>')
+    return out
+
+
 def write_csv(out: RunOutput, path: Path) -> None:
     with open(path, "w", newline="", encoding="utf-8-sig") as fh:  # utf-8-sig: Excel lo abre bien
         w = csv.writer(fh, delimiter=";")
-        w.writerow(["estado", "video", "audio", "metodo", "desfase_s", "desfase_frames", "fps",
-                    "confianza_%", "claqueta_video_s", "golpe_audio_s", "notas"])
+        w.writerow(["estado", "video", "audio", "pistas", "metodo", "desfase_s", "desfase_frames", "fps",
+                    "confianza_%", "claqueta_video_s", "golpe_audio_s", "grabadores_extra", "notas"])
         for r in out.results:
             w.writerow([
                 STATUS_LABEL[r.status], r.video.name, r.audio.name if r.audio else "",
+                " | ".join(r.audio.track_names) if r.audio else "",
                 METHOD_LABEL.get(r.method, r.method),
                 f"{r.offset:.6f}".replace(".", ",") if r.offset is not None else "",
                 f"{r.offset_frames:.3f}".replace(".", ",") if r.offset is not None else "",
@@ -49,12 +62,13 @@ def write_csv(out: RunOutput, path: Path) -> None:
                 int(round(r.confidence * 100)),
                 f"{r.clap_video_time:.4f}".replace(".", ",") if r.clap_video_time is not None else "",
                 f"{r.clap_audio_time:.4f}".replace(".", ",") if r.clap_audio_time is not None else "",
+                " | ".join(f"{e.audio.name} ({e.offset:+.4f} s)".replace(".", ",") for e in r.extras),
                 " ".join(r.notes),
             ])
 
 
 def write_html(out: RunOutput, path: Path, video_dir: Path, audio_dir: Path, mode: str,
-               fcpxml_name: str | None) -> None:
+               outputs: list[str] | None) -> None:
     res = out.results
     n_ok = sum(r.status == "ok" for r in res)
     n_rev = sum(r.status == "revisar" for r in res)
@@ -75,7 +89,7 @@ def write_html(out: RunOutput, path: Path, video_dir: Path, audio_dir: Path, mod
 <tr class="st-{r.status}">
   <td><span class="pill {r.status}">{STATUS_LABEL[r.status]}</span></td>
   <td class="file">{html.escape(r.video.name)}<small>{float(r.video.fps or 0):.3f} fps · {float(r.video.duration):.1f} s{' · con audio' if r.video.has_audio else ' · mudo'}</small></td>
-  <td class="file">{html.escape(r.audio.name) if r.audio else '—'}</td>
+  <td class="file">{_audio_cell(r)}</td>
   <td>{METHOD_LABEL.get(r.method, r.method)}</td>
   <td class="num">{_fmt_offset(r)}<small>{_fmt_frames(r)} frames</small></td>
   <td class="num"><div class="bar"><i style="width:{conf}%"></i></div>{conf} %</td>
@@ -112,12 +126,14 @@ th, td {{ text-align:left; padding:10px 12px; border-bottom:1px solid var(--line
 th {{ font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--mute); font-weight:600 }}
 tr:last-child td {{ border-bottom:0 }}
 td small {{ display:block; color:var(--mute); font-size:12px }}
-.file {{ font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:13px; word-break:break-all }}
+.file {{ font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:13px; word-break:break-all; min-width:130px }}
+.file small {{ font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; word-break:normal }}
 .num {{ font-variant-numeric:tabular-nums; white-space:nowrap }}
 .pill {{ display:inline-block; padding:2px 9px; border-radius:99px; font-size:12px; font-weight:600; white-space:nowrap }}
 .pill.ok {{ color:var(--ok); background:var(--okbg) }} .pill.revisar {{ color:var(--rev); background:var(--revbg) }} .pill.fallo {{ color:var(--bad); background:var(--badbg) }}
 .bar {{ width:70px; height:6px; border-radius:3px; background:var(--line); margin:6px 0 4px; overflow:hidden }}
 .bar i {{ display:block; height:100%; background:var(--acc) }}
+.extra {{ margin-top:6px }}
 .notes {{ color:var(--mute); font-size:13px; min-width:340px; max-width:460px }}
 .thumbs {{ display:flex; gap:6px; margin-top:8px; flex-wrap:wrap }}
 figure {{ margin:0 }} figure img {{ width:108px; border-radius:4px; display:block; border:1px solid var(--line) }}
@@ -139,19 +155,19 @@ code {{ font-family:ui-monospace,Menlo,Consolas,monospace; font-size:13px }}
   <div><strong>Videos:</strong> <code>{html.escape(str(video_dir))}</code></div>
   <div><strong>Audios:</strong> <code>{html.escape(str(audio_dir))}</code></div>
   <div style="margin-top:6px">{html.escape(clock)}</div>
-  {f'<div style="margin-top:6px"><strong>Línea de tiempo:</strong> <code>{html.escape(fcpxml_name)}</code></div>' if fcpxml_name else ''}
+  {f'<div style="margin-top:6px"><strong>Líneas de tiempo:</strong> ' + ', '.join(f'<code>{html.escape(o)}</code>' for o in outputs) + '</div>' if outputs else ''}
 </div>
 <div class="tablewrap"><table>
 <thead><tr><th>Estado</th><th>Video</th><th>Audio</th><th>Método</th><th>Desfase</th><th>Confianza</th><th>Notas</th></tr></thead>
 <tbody>{''.join(rows)}</tbody></table></div>
 <p class="sub" style="margin-top:8px">Desfase: segundo del audio externo que coincide con el primer frame del video (negativo = el video arrancó antes que el grabador).</p>
 {f'<h2>Audios sin usar ({len(out.unused_audio)})</h2><ul class="file">{unused}</ul>' if unused else ''}
-<h2>Cómo importar en DaVinci Resolve</h2>
+<h2>Cómo importar</h2>
 <ol>
-  <li>Abrí el proyecto y andá a <strong>Archivo → Importar → Línea de tiempo…</strong> (File → Import → Timeline…).</li>
-  <li>Elegí el archivo <code>.fcpxml</code>. Dejá tildado <em>Importar automáticamente los clips al Media Pool</em>.</li>
-  <li>Cada video queda con su audio de cámara y, debajo, el audio del grabador ya desplazado.</li>
-  <li>Los clips con marcador <strong>REVISAR</strong> o <strong>SIN SINCRONIZAR</strong> son los de esta tabla con ese estado.</li>
+  <li><strong>DaVinci Resolve:</strong> Archivo → Importar → Línea de tiempo… y elegí el <code>.fcpxml</code>. Dejá tildado <em>importar automáticamente los clips al Media Pool</em>.</li>
+  <li><strong>Final Cut Pro:</strong> Archivo → Importar → XML… y elegí el <code>.fcpxml</code>.</li>
+  <li><strong>Premiere Pro:</strong> Archivo → Importar… y elegí el archivo <code>(Premiere).xml</code>. Aparece como una secuencia nueva en el panel Proyecto.</li>
 </ol>
+<p class="sub">Cada video queda con su audio de cámara y, debajo, cada micrófono en su propia pista (primero el grabador principal, después los grabadores adicionales). Los clips con marcador <strong>REVISAR</strong> o <strong>SIN SINCRONIZAR</strong> son los de esta tabla con ese estado.</p>
 </main></body></html>"""
     Path(path).write_text(page, encoding="utf-8")

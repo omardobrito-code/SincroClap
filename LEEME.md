@@ -1,8 +1,8 @@
-# SincroClap 0.1
+# SincroClap 0.2
 
-Sincronización masiva de audio y video para DaVinci Resolve (gratuito y Studio, Windows y macOS).
+Sincronización masiva de audio y video para DaVinci Resolve, Premiere Pro y Final Cut Pro (Windows y macOS).
 
-La app analiza una carpeta de videos y una de audios del grabador, encuentra qué audio corresponde a cada clip y en qué punto exacto coincide, y entrega una **línea de tiempo FCPXML** lista para importar en Resolve, más un **informe** con cada par, el método usado y el nivel de confianza.
+La app analiza una carpeta de videos y una de audios del grabador, encuentra qué audio corresponde a cada clip y en qué punto exacto coincide, y entrega la **línea de tiempo** lista para importar (FCPXML para Resolve y Final Cut, XML para Premiere), más un **informe** con cada par, el método usado y el nivel de confianza.
 
 ## Cómo sincroniza
 
@@ -16,6 +16,14 @@ La app analiza una carpeta de videos y una de audios del grabador, encuentra qu�
    - si el video tiene audio de cámara, también busca el golpe ahí, que es más preciso que la imagen.
 
    Primero busca en los primeros 45 segundos. Si no encuentra, busca una claqueta de cola en los últimos 45.
+
+## Multitrack
+
+- **Un archivo por micrófono** (`ZOOM0001_Tr1.WAV`, `_Tr2`, `_LR`, `TASCAM_0001S12`, etc.): las pistas de una misma toma se agrupan por nombre, duración y timecode del grabador. Se sincroniza la mezcla de todas, y cada pista queda en su propia pista de audio, en el mismo punto.
+- **Archivo polifónico** (un WAV con todos los canales): entra entero, con todos sus canales.
+- **Grabadores adicionales** (por ejemplo, corbateros con grabadora propia, aunque tengan otro reloj o un archivo largo de todo el día): después de sincronizar cada toma, la app busca otros grabadores que hayan registrado la misma escena comparándolos con el audio principal. Funciona también en tomas sincronizadas por claqueta. Se confirman comparando la toma en varios tramos, para no confundir dos golpes de claqueta parecidos.
+
+Orden de las pistas debajo de cada video: audio de cámara, pistas del grabador principal (micrófonos primero, mezcla LR al final) y después los grabadores adicionales.
 
 ## Instalación
 
@@ -39,9 +47,12 @@ Los ejecutables se compilan solos en GitHub cada vez que se sube un cambio al re
 1. Arrastrá la carpeta de **video** y la de **audio** a sus recuadros (se buscan archivos también en subcarpetas).
 2. Elegí el modo y, si querés, el nombre de la línea de tiempo y la carpeta de salida.
 3. **Sincronizar.**
-4. En Resolve: **Archivo → Importar → Línea de tiempo…** y elegí el `.fcpxml`. Dejá tildado *importar los clips al Media Pool*.
+4. Importá la línea de tiempo:
+   - **DaVinci Resolve:** Archivo → Importar → Línea de tiempo… y elegí el `.fcpxml`. Dejá tildado *importar los clips al Media Pool*.
+   - **Final Cut Pro:** Archivo → Importar → XML… y elegí el `.fcpxml`.
+   - **Premiere Pro:** Archivo → Importar… y elegí `(Premiere).xml`. Se crea una secuencia nueva.
 
-En la línea de tiempo, cada video queda con su audio de cámara y, debajo, el audio del grabador ya desplazado. Los marcadores indican:
+En la línea de tiempo, cada video queda con su audio de cámara y, debajo, cada micrófono en su propia pista, ya desplazado. Los marcadores indican:
 
 - **Claqueta**: el frame del cierre detectado.
 - **REVISAR**: sincronizado con confianza media. Conviene chequearlo.
@@ -51,7 +62,8 @@ En la línea de tiempo, cada video queda con su audio de cámara y, debajo, el a
 
 | Archivo | Para qué |
 |---|---|
-| `Sincro <carpeta>.fcpxml` | Línea de tiempo para importar en Resolve |
+| `Sincro <carpeta>.fcpxml` | Línea de tiempo para DaVinci Resolve y Final Cut Pro |
+| `Sincro <carpeta> (Premiere).xml` | Línea de tiempo para Premiere Pro (XML de Final Cut 7; también la leen Resolve y otros editores) |
 | `informe_sincro.html` | Informe visual con miniaturas del cierre de claqueta |
 | `informe_sincro.csv` | Los mismos datos para Excel o planillas |
 
@@ -70,5 +82,9 @@ En la línea de tiempo, cada video queda con su audio de cámara y, debajo, el a
 ## Línea de comandos (opcional)
 
 ```
-python -m sincroclap.cli CARPETA_VIDEO CARPETA_AUDIO -o SALIDA --modo auto
+python -m sincroclap.cli CARPETA_VIDEO CARPETA_AUDIO -o SALIDA --modo auto --formatos fcpxml,premiere
 ```
+
+## Notas sobre Premiere
+
+El XML de Premiere ubica los clips en frames de la secuencia e incluye además la posición exacta en "ticks" de Premiere para el punto de entrada de cada audio, así se conserva la precisión de submuestra. Cada canal de audio entra como clip mono en su propia pista.

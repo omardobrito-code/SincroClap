@@ -10,6 +10,7 @@ from typing import Callable, Optional
 import numpy as np
 
 from . import clapper, waveform
+from .groups import AudioGroup, group_audio
 from .media import MediaInfo, encode_jpeg, grab_frame_rgb, load_audio, probe, scan_folder
 
 ProgressFn = Callable[[float, str], None]
@@ -26,12 +27,23 @@ class Settings:
     clap_ok: float = 0.5
     max_candidates: int = 4            # audios a probar por video en la pasada de claqueta
     try_tail_slate: bool = True        # buscar claqueta de cola si no hay al inicio
+    group_tracks: bool = True          # agrupar pistas del mismo grabador (multitrack)
+    extra_recorders: bool = True       # buscar otros grabadores (p. ej. corbateros) para cada toma
+    extra_candidates: int = 8          # grabadores a probar por toma en esa búsqueda
+    extra_accept_ratio: float = 2.5    # relación de pico mínima para sumar un grabador extra
+
+
+@dataclass
+class ExtraTrack:
+    audio: AudioGroup
+    offset: float                      # s de este grabador que coinciden con t=0 del video
+    ratio: float
 
 
 @dataclass
 class SyncResult:
     video: MediaInfo
-    audio: Optional[MediaInfo] = None
+    audio: Optional[AudioGroup] = None
     method: str = "none"               # "waveform" | "clap" | "clap-audio" | "none" | "error"
     offset: Optional[float] = None     # s del audio externo que coincide con t=0 del video
     confidence: float = 0.0
@@ -40,6 +52,7 @@ class SyncResult:
     clap_video_time: Optional[float] = None
     clap_audio_time: Optional[float] = None
     thumbs: list[tuple[str, bytes]] = field(default_factory=list)
+    extras: list[ExtraTrack] = field(default_factory=list)
 
     @property
     def offset_frames(self) -> Optional[float]:
@@ -51,9 +64,9 @@ class SyncResult:
 @dataclass
 class RunOutput:
     results: list[SyncResult]
-    audios: list[MediaInfo]
+    audios: list[AudioGroup]
     clock_offset: Optional[float]
-    unused_audio: list[MediaInfo]
+    unused_audio: list[AudioGroup]
 
 
 class Engine:
@@ -67,16 +80,46 @@ class Engine:
 
     # ------------------------------------------------------------------ utilidades
     def _wf(self, path: Path) -> np.ndarray:
+        """Audio de un archivo (video o grabador) a 8 kHz mono."""
         if path not in self._wf_cache:
             self._wf_cache[path] = load_audio(path, sr=waveform.SR)
         return self._wf_cache[path]
 
-    def _audio_clap(self, info: MediaInfo, tail: bool = False) -> Optional[clapper.ClapAudio]:
-        key = (info.path, tail)
+    @staticmethod
+    def _mix(group: AudioGroup, loader) -> np.ndarray:
+        """Suma de las pistas del grupo, cada una normalizada y alineada por timecode."""
+        out: np.ndarray | None = None
+        for m in group.members:
+            x = loader(m)
+            if x.size == 0:
+                continue
+            rms = float(np.sqrt(np.mean(x ** 2)))
+            if rms < 1e-5:
+                continue
+            x = x / rms
+            if out is None:
+                out = x.copy()
+            else:
+                n = min(out.size, x.size)
+                out[:n] += x[:n]
+        return out if out is not None else np.zeros(0, dtype=np.float32)
+
+    def _gwf(self, g: AudioGroup) -> np.ndarray:
+        if len(g.members) == 1:
+            return self._wf(g.path)
+        key = Path(str(g.path) + "#mix")
+        if key not in self._wf_cache:
+            self._wf_cache[key] = self._mix(g, lambda m: load_audio(m.path, sr=waveform.SR))
+        return self._wf_cache[key]
+
+    def _audio_clap(self, g: AudioGroup, tail: bool = False) -> Optional[clapper.ClapAudio]:
+        key = (g.path, tail)
         if key not in self._clap_cache:
             try:
-                self._clap_cache[key] = clapper.detect_clap_audio(
-                    info.path, self.s.clap_search_seconds, tail=tail, duration=float(info.duration))
+                secs = self.s.clap_search_seconds
+                start = max(0.0, float(g.duration) - secs) if tail else 0.0
+                x = self._mix(g, lambda m: load_audio(m.path, sr=clapper.AUDIO_SR, start=start, max_seconds=secs))
+                self._clap_cache[key] = clapper.detect_clap_in_signal(x, clapper.AUDIO_SR, offset=start)
             except Exception:
                 self._clap_cache[key] = None
         return self._clap_cache[key]
@@ -105,7 +148,12 @@ class Engine:
             self.progress(0.10 * i / total, f"Leyendo {f.name}")
             info = probe(f)
             (videos if i < len(vfiles) else audios).append(info)
-        audios = [a for a in audios if a.error is None and a.has_audio]
+        audios_ok = [a for a in audios if a.error is None and a.has_audio]
+        if self.s.group_tracks:
+            groups = group_audio(audios_ok)
+        else:
+            groups = [AudioGroup([a]) for a in audios_ok]
+        audios = groups  # de acá en adelante cada "audio" es un grupo (una o varias pistas)
 
         results = [SyncResult(video=v) for v in videos]
         for r in results:
@@ -135,25 +183,34 @@ class Engine:
             used = {r.audio.path for r in results if r.audio is not None}
             for i, r in enumerate(todo):
                 self._check_cancel()
-                self.progress(0.55 + 0.40 * i / max(1, len(todo)), f"Claqueta: {r.video.name}")
+                self.progress(0.55 + 0.30 * i / max(1, len(todo)), f"Claqueta: {r.video.name}")
                 self._sync_clap(r, audios, clock, used)
                 if r.audio is not None:
                     used.add(r.audio.path)
 
+        # ---------- Pasada 3: otros grabadores de la misma toma (corbateros, cámara de audio extra…)
+        if self.s.extra_recorders and len(audios) > 1:
+            synced = [r for r in results if r.offset is not None and r.audio is not None]
+            for i, r in enumerate(synced):
+                self._check_cancel()
+                self.progress(0.85 + 0.12 * i / max(1, len(synced)), f"Otros grabadores: {r.video.name}")
+                self._find_extras(r, audios)
+
         self.progress(0.97, "Preparando resultados…")
         used_paths = {r.audio.path for r in results if r.audio is not None and r.offset is not None}
+        used_paths |= {e.audio.path for r in results for e in r.extras}
         unused = [a for a in audios if a.path not in used_paths]
         self.progress(1.0, "Listo")
         return RunOutput(results=results, audios=audios, clock_offset=clock, unused_audio=unused)
 
     # ------------------------------------------------------------------ forma de onda
-    def _expected_d(self, v: MediaInfo, a: MediaInfo, clock: Optional[float]) -> Optional[float]:
+    def _expected_d(self, v: MediaInfo, a: AudioGroup, clock: Optional[float]) -> Optional[float]:
         """Desfase esperado (s del audio en t=0 del video) según la fecha de grabación."""
         if v.creation_time is None or a.creation_time is None:
             return None
         return (v.creation_time - (clock or 0.0)) - a.creation_time
 
-    def _sync_waveform(self, r: SyncResult, audios: list[MediaInfo], clock_offsets: list[float]):
+    def _sync_waveform(self, r: SyncResult, audios: list[AudioGroup], clock_offsets: list[float]):
         v = r.video
         try:
             cam = self._wf(v.path)
@@ -165,18 +222,18 @@ class Engine:
             return
         clock = statistics.median(clock_offsets) if clock_offsets else None
 
-        def distance(a: MediaInfo) -> float:
+        def distance(a: AudioGroup) -> float:
             d = self._expected_d(v, a, clock)
             if d is None:
                 return 0.0
             # distancia de d al intervalo [−dur_video, dur_audio]
             return max(0.0, -float(v.duration) - d, d - float(a.duration))
 
-        best: tuple[float, MediaInfo, waveform.WaveformResult] | None = None
+        best: tuple[float, AudioGroup, waveform.WaveformResult] | None = None
         for a in sorted(audios, key=distance):
             self._check_cancel()
             try:
-                res = waveform.correlate(cam, self._wf(a.path))
+                res = waveform.correlate(cam, self._gwf(a))
             except Exception:
                 continue
             if res is None or not waveform.overlap_ok(res.offset, float(v.duration), float(a.duration)):
@@ -198,7 +255,7 @@ class Engine:
             clock_offsets.append(v.creation_time - (a.creation_time + r.offset))
 
     # ------------------------------------------------------------------ claqueta
-    def _sync_clap(self, r: SyncResult, audios: list[MediaInfo], clock: Optional[float], used: set[Path]):
+    def _sync_clap(self, r: SyncResult, audios: list[AudioGroup], clock: Optional[float], used: set[Path]):
         v = r.video
         vdur = float(v.duration)
         if not v.has_video:
@@ -231,7 +288,7 @@ class Engine:
             return
 
         # 2) Audios candidatos: cercanos en fecha/hora (corrigiendo el reloj), preferentemente no usados
-        def rank(a: MediaInfo) -> float:
+        def rank(a: AudioGroup) -> float:
             d = self._expected_d(v, a, clock)
             gap = 0.0 if d is None else max(0.0, -vdur - d, d - float(a.duration))
             return gap + (30.0 if a.path in used else 0.0)
@@ -287,6 +344,71 @@ class Engine:
         if clock is not None and exp_d is not None and abs(d - exp_d) > 30:
             r.status = "revisar"
             r.notes.append("La hora de grabación no coincide con el audio elegido.")
+
+    # ------------------------------------------------------------------ grabadores extra
+    def _find_extras(self, r: SyncResult, audios: list[AudioGroup]):
+        """Busca otros grabadores que hayan registrado la misma toma, comparándolos contra el
+        audio principal ya sincronizado (sirve también para videos sin audio propio)."""
+        g, d = r.audio, float(r.offset)
+        vdur = float(r.video.duration)
+        main = self._gwf(g)
+        sr = waveform.SR
+        a0 = max(0.0, d)                                # tramo del audio principal que cubre el video
+        a1 = min(float(g.duration), d + vdur)
+        if a1 - a0 < 1.0:
+            return
+        seg = main[int(a0 * sr): int(a1 * sr)]
+        t0 = a0 - d                                     # instante del video donde empieza el tramo
+
+        def gap(h: AudioGroup) -> float:
+            if h.creation_time is None or g.creation_time is None:
+                return 0.0
+            # momento aproximado de la toma en el reloj de este grabador (relojes pueden diferir)
+            e = (g.creation_time + a0) - h.creation_time
+            return max(0.0, -e, e - float(h.duration))
+
+        others = [h for h in audios if h.path != g.path]
+        for h in sorted(others, key=gap)[: self.s.extra_candidates]:
+            self._check_cancel()
+            try:
+                res = waveform.correlate(seg, self._gwf(h))
+            except Exception:
+                continue
+            if res is None or res.ratio < self.s.extra_accept_ratio:
+                continue
+            off = float(res.offset) - t0
+            if not waveform.overlap_ok(off, vdur, float(h.duration)):
+                continue
+            if not self._consistent(seg, self._gwf(h), float(res.offset)):
+                continue
+            r.extras.append(ExtraTrack(audio=h, offset=off, ratio=float(res.ratio)))
+        if r.extras:
+            r.notes.append("Grabadores adicionales: " + ", ".join(e.audio.name for e in r.extras) + ".")
+
+    @staticmethod
+    def _consistent(seg: np.ndarray, other: np.ndarray, offset: float, tol: float = 0.003) -> bool:
+        """Confirma una coincidencia partiendo el tramo en pedazos: cada pedazo tiene que dar el
+        mismo desfase. Dos golpes de claqueta distintos pueden coincidir entre sí, pero el resto
+        del contenido (diálogo, ambiente) no."""
+        sr = waveform.SR
+        n = seg.size
+        k = 3 if n >= 12 * sr else 2 if n >= 6 * sr else 1
+        if k == 1:
+            return True
+        size = n // k
+        good = 0
+        for i in range(k):
+            piece = seg[i * size:(i + 1) * size]
+            a = int(max(0.0, offset + i * size / sr - 2.0) * sr)
+            b = int(min(other.size, (offset + (i + 1) * size / sr + 2.0) * sr))
+            if b - a < piece.size // 2:
+                continue
+            res = waveform.correlate(piece, other[a:b])
+            if res is None:
+                continue
+            if res.ratio >= 1.8 and abs(a / sr + res.offset - (offset + i * size / sr)) <= tol:
+                good += 1
+        return good >= k - (1 if k == 3 else 0)
 
     # ------------------------------------------------------------------ miniaturas
     def _thumbs(self, v: MediaInfo, vc: clapper.ClapVideo, chosen: Optional[float] = None) -> list[tuple[str, bytes]]:

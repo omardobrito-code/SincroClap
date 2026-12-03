@@ -110,19 +110,19 @@ class Worker(QThread):
     done = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, video, audio, out, settings, name, include_unsynced):
+    def __init__(self, video, audio, out, settings, name, include_unsynced, formats):
         super().__init__()
-        self.args = (video, audio, out, settings, name, include_unsynced)
+        self.args = (video, audio, out, settings, name, include_unsynced, formats)
         self._cancel = False
 
     def cancel(self):
         self._cancel = True
 
     def run(self):
-        video, audio, out, settings, name, inc = self.args
+        video, audio, out, settings, name, inc, formats = self.args
         try:
             job = run_job(video, audio, out, settings, lambda f, m: self.progress.emit(f, m),
-                          lambda: self._cancel, timeline_name=name, include_unsynced=inc)
+                          lambda: self._cancel, timeline_name=name, include_unsynced=inc, formats=formats)
             self.done.emit(job)
         except InterruptedError:
             self.failed.emit("Proceso cancelado.")
@@ -135,7 +135,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"SincroClap {__version__}")
-        self.resize(1040, 760)
+        self.resize(1060, 820)
         self.settings = QSettings("SincroClap", "SincroClap")
         self.worker: Worker | None = None
         self.job: JobOutput | None = None
@@ -147,7 +147,7 @@ class MainWindow(QMainWindow):
         lay.setSpacing(14)
 
         title = QLabel("SincroClap"); title.setObjectName("title")
-        sub = QLabel("Sincronización masiva de audio y video para DaVinci Resolve · forma de onda y claqueta")
+        sub = QLabel("Sincronización masiva de audio y video para DaVinci Resolve, Premiere y Final Cut · forma de onda, claqueta y multitrack")
         sub.setObjectName("subtitle")
         head = QHBoxLayout(); head.setSpacing(14)
         logo_path = Path(__file__).with_name("logo.png")
@@ -190,6 +190,26 @@ class MainWindow(QMainWindow):
         self.inc = QCheckBox("Incluir en la línea de tiempo los videos que no se pudieron sincronizar (con marcador)")
         self.inc.setChecked(True)
         grid.addWidget(self.inc, 3, 1, 1, 3)
+
+        grid.addWidget(QLabel("Exportar para"), 4, 0)
+        fmt_row = QHBoxLayout(); fmt_row.setSpacing(18)
+        self.f_fcp = QCheckBox("DaVinci Resolve / Final Cut (.fcpxml)")
+        self.f_ppro = QCheckBox("Premiere Pro (.xml)")
+        for cb in (self.f_fcp, self.f_ppro):
+            cb.setChecked(True); fmt_row.addWidget(cb)
+        fmt_row.addStretch(1)
+        grid.addLayout(fmt_row, 4, 1, 1, 3)
+
+        grid.addWidget(QLabel("Multitrack"), 5, 0)
+        mt_row = QHBoxLayout(); mt_row.setSpacing(18)
+        self.mt_group = QCheckBox("Agrupar pistas del mismo grabador")
+        self.mt_group.setToolTip("Ej.: ZOOM0001_Tr1, _Tr2, _LR se sincronizan juntas y van cada una a su pista")
+        self.mt_extra = QCheckBox("Buscar grabadores adicionales (corbateros, etc.)")
+        self.mt_extra.setToolTip("Suma a cada toma los audios de otros grabadores que hayan registrado la misma escena")
+        for cb in (self.mt_group, self.mt_extra):
+            cb.setChecked(True); mt_row.addWidget(cb)
+        mt_row.addStretch(1)
+        grid.addLayout(mt_row, 5, 1, 1, 3)
         grid.setColumnStretch(1, 1)
         lay.addLayout(grid)
 
@@ -228,6 +248,8 @@ class MainWindow(QMainWindow):
         self.azone.set_path(self.settings.value("audio", "", str))
         idx = self.mode.findData(self.settings.value("mode", "auto", str))
         self.mode.setCurrentIndex(max(0, idx))
+        for k, cb in (("f_fcp", self.f_fcp), ("f_ppro", self.f_ppro), ("mt_group", self.mt_group), ("mt_extra", self.mt_extra)):
+            cb.setChecked(str(self.settings.value(k, "true")).lower() == "true")
         if self.vzone.path and self.azone.path:
             self.status.setText("Listo para sincronizar.")
         self.vzone.changed.connect(self._ready)
@@ -250,7 +272,8 @@ class MainWindow(QMainWindow):
         self.go.setText("Cancelar" if on else "Sincronizar")
         self.go.setProperty("running", on)
         self.go.style().unpolish(self.go); self.go.style().polish(self.go)
-        for w in (self.vzone, self.azone, self.mode, self.name, self.out, self.secs, self.inc):
+        for w in (self.vzone, self.azone, self.mode, self.name, self.out, self.secs, self.inc,
+                  self.f_fcp, self.f_ppro, self.mt_group, self.mt_extra):
             w.setEnabled(not on)
 
     def start_or_cancel(self):
@@ -267,12 +290,19 @@ class MainWindow(QMainWindow):
             return
         self.settings.setValue("video", v); self.settings.setValue("audio", a)
         self.settings.setValue("mode", self.mode.currentData())
-        s = Settings(mode=self.mode.currentData(), clap_search_seconds=self.secs.value())
+        for k, cb in (("f_fcp", self.f_fcp), ("f_ppro", self.f_ppro), ("mt_group", self.mt_group), ("mt_extra", self.mt_extra)):
+            self.settings.setValue(k, cb.isChecked())
+        formats = tuple(f for f, cb in (("fcpxml", self.f_fcp), ("premiere", self.f_ppro)) if cb.isChecked())
+        if not formats:
+            QMessageBox.information(self, "Sin formato", "Elegí al menos un formato de exportación.")
+            return
+        s = Settings(mode=self.mode.currentData(), clap_search_seconds=self.secs.value(),
+                     group_tracks=self.mt_group.isChecked(), extra_recorders=self.mt_extra.isChecked())
         out = self.out.text().strip() or str(default_out_dir(Path(v)))
         self.table.setRowCount(0)
         self.summary.setText("")
         self.open_report.setEnabled(False); self.open_folder.setEnabled(False)
-        self.worker = Worker(v, a, out, s, self.name.text().strip() or None, self.inc.isChecked())
+        self.worker = Worker(v, a, out, s, self.name.text().strip() or None, self.inc.isChecked(), formats)
         self.worker.progress.connect(self.on_progress)
         self.worker.done.connect(self.on_done)
         self.worker.failed.connect(self.on_failed)
@@ -299,7 +329,10 @@ class MainWindow(QMainWindow):
         self.table.setRowCount(len(res_sorted))
         for i, r in enumerate(res_sorted):
             off = "—" if r.offset is None else f"{r.offset:+.4f} s  ({r.offset_frames:+.1f} fr)"
-            vals = [STATUS_LABEL[r.status], r.video.name, r.audio.name if r.audio else "—",
+            aname = r.audio.name if r.audio else "—"
+            if r.extras:
+                aname += "  + " + ", ".join(e.audio.name for e in r.extras)
+            vals = [STATUS_LABEL[r.status], r.video.name, aname,
                     METHOD_LABEL.get(r.method, r.method), off, f"{int(round(r.confidence * 100))} %"]
             for j, val in enumerate(vals):
                 it = QTableWidgetItem(val)
@@ -313,8 +346,9 @@ class MainWindow(QMainWindow):
         n_rev = sum(r.status == "revisar" for r in res)
         n_fail = sum(r.status == "fallo" for r in res)
         self.summary.setText(f"{n_ok} OK · {n_rev} para revisar · {n_fail} sin sincronizar")
-        self.status.setText(f"Listo. Importá {job.fcpxml.name} en Resolve con Archivo → Importar → Línea de tiempo."
-                            if job.fcpxml else "Listo, pero no hubo clips para exportar.")
+        made = [p.name for p in (job.fcpxml, job.premiere) if p]
+        self.status.setText("Listo. Se generó " + " y ".join(made) + ". Las instrucciones para importar están en el informe."
+                            if made else "Listo, pero no hubo clips para exportar.")
         self.open_report.setEnabled(True); self.open_folder.setEnabled(True)
 
 
