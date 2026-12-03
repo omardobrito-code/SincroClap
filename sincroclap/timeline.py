@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 
 from .engine import SyncResult
-from .groups import AudioGroup
+from .groups import AudioGroup, mic_key
 from .media import MediaInfo, frame_duration_for
 
 
@@ -31,6 +31,7 @@ class AudioPlacement:
     src_in: Fraction     # punto de entrada dentro del archivo de audio (s desde su comienzo)
     dur: Fraction
     source: str          # "principal" | "extra"
+    slot: tuple = ()     # pista fija en la línea de tiempo (mismo micrófono = misma pista en todas las tomas)
 
 
 @dataclass
@@ -57,6 +58,11 @@ class Layout:
     clips: list[ClipPlacement]
     duration: Fraction
     n_synced: int
+    slots: list = field(default_factory=list)   # orden de las pistas de audio externas
+
+
+def slot_label(slot: tuple) -> str:
+    return slot[2] if slot and slot[0] == "mic" else ""
 
 
 def _place(group_offset: float, group: AudioGroup, m: MediaInfo, clip_dur: Fraction, vfd: Fraction,
@@ -146,5 +152,19 @@ def build_layout(results: list[SyncResult], include_unsynced: bool = True, order
         c.markers = sorted((t, " | ".join(reversed(txts))) for t, txts in merged.items())
         clips.append(c)
         cursor += dur
+    # Pistas fijas: Boom 1-4, Corbatero 1-4, otros micrófonos, y después las pistas sin asignar
+    for c in clips:
+        auto_k, seen = 0, {}
+        for p in c.audio:
+            mic = (p.media.mic or "").strip()
+            if mic:
+                k = mic_key(p.media)
+                n = seen.get(mic, 0); seen[mic] = n + 1
+                p.slot = ("mic", (k[0], k[1], k[2], n), mic + (f" ({n + 1})" if n else ""))
+            else:
+                p.slot = ("auto", auto_k, "")
+                auto_k += 1
+    slots = sorted({p.slot for c in clips for p in c.audio},
+                   key=lambda s: (0, s[1]) if s[0] == "mic" else (1, (s[1], 0, "", 0)))
     return Layout(seq_fd=seq_fd, width=first.width or 1920, height=first.height or 1080, clips=clips,
-                  duration=cursor, n_synced=sum(c.synced for c in clips))
+                  duration=cursor, n_synced=sum(c.synced for c in clips), slots=slots)

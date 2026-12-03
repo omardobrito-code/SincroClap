@@ -35,6 +35,7 @@ class MediaInfo:
     creation_time: Optional[float] = None     # epoch, inicio de grabación estimado
     error: Optional[str] = None
     tags: dict = field(default_factory=dict)
+    mic: Optional[str] = None                 # micrófono / pista asignado a mano (Boom 1, Corbatero 2…)
 
     @property
     def name(self) -> str:

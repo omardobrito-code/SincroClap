@@ -19,7 +19,8 @@ PATTERNS = {
 }
 
 # Prefijo que agrega SincroClap (para no duplicarlo si se renombra dos veces)
-_OUR_PREFIX = re.compile(r"^(?:E\d+[A-Z]{0,2}_(?:P\d+[A-Z]{0,2}_)?T\d+_|Esc \w+ - (?:Plano \w+ - )?Toma \w+ - )", re.IGNORECASE)
+_OUR_PREFIX = re.compile(r"^(?:E\d+[A-Z]{0,2}_(?:P\d+[A-Z]{0,2}_)?T\d+_(?:(?:Boom|Corbatero)\d+_)?|"
+                         r"Esc \w+ - (?:Plano \w+ - )?Toma \w+ - )", re.IGNORECASE)
 _BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
@@ -53,15 +54,47 @@ class RenameItem:
     manual: bool = False       # sin escena/plano/toma: el nombre se escribe a mano
 
 
-def plan(results: list[SyncResult], pattern: str, include_audio: bool) -> list[RenameItem]:
+def _mic_tag(mic: Optional[str]) -> str:
+    return re.sub(r"[^0-9A-Za-zÁÉÍÓÚáéíóúÑñ]", "", mic or "")
+
+
+def audio_name(slate: SlateInfo, m, pattern: str, video_stem: str) -> Optional[str]:
+    """Nombre de un audio de la toma: escena/plano/toma + micrófono (+ nombre original)."""
+    prefix = base_name(slate, "", "corto")
+    if not prefix:
+        return None
+    tag = _mic_tag(getattr(m, "mic", None))
+    orig = _OUR_PREFIX.sub("", m.path.stem)
+    if pattern == "largo":
+        name = base_name(slate, "", "largo") + (f" - {m.mic}" if tag else f" - {orig}")
+    elif pattern == "corto_original":
+        name = f"{prefix}_{tag}_{orig}" if tag else f"{prefix}_{orig}"
+    else:
+        if tag:
+            name = f"{prefix}_{tag}"
+        else:
+            # sin micrófono: se conserva el sufijo de pista (Tr1, LR…) para que no choquen
+            suf = m.path.stem[len(re.sub(r'(?:[_\-\s](?:tr\s?\w{1,2}|lr|ms|mix\w?|ch\s?\d+|\d{1,2})|s\d{2})$', '',
+                                         m.path.stem, flags=re.I)):]
+            name = f"{video_stem}{suf}" if suf else f"{video_stem}_{orig}"
+    return _BAD.sub("_", name).strip()
+
+
+def plan(results: list, pattern: str, include_audio: bool, audio_rows: Optional[list] = None) -> list[RenameItem]:
+    """results: filas de video (SyncResult). audio_rows: filas de audio sueltas clasificadas a mano."""
     items: list[RenameItem] = []
     taken: set[Path] = set()
+    planned: set[Path] = set()
 
-    # Un audio del grabador se renombra solo si pertenece a una única toma (no los archivos largos compartidos)
+    # Un audio se renombra solo si pertenece a una única toma (no los archivos largos compartidos)
     uses: dict[Path, int] = {}
     for r in results:
         if r.audio is not None and r.offset is not None:
-            uses[r.audio.path] = uses.get(r.audio.path, 0) + 1
+            for m in r.audio.members:
+                uses[m.path] = uses.get(m.path, 0) + 1
+            for e in r.extras:
+                for m in e.audio.members:
+                    uses[m.path] = uses.get(m.path, 0) + 1
 
     def unique(p: Path) -> Path:
         cand, k = p, 2
@@ -70,6 +103,17 @@ def plan(results: list[SyncResult], pattern: str, include_audio: bool) -> list[R
             k += 1
         taken.add(cand)
         return cand
+
+    def add_audio(m, slate, vstem, r, review):
+        if m.path in planned:
+            return
+        an = audio_name(slate, m, pattern, vstem)
+        if not an:
+            return
+        planned.add(m.path)
+        adst = unique(m.path.with_name(an + m.path.suffix))
+        if adst != m.path:
+            items.append(RenameItem(m.path, adst, "audio", r, review))
 
     for r in results:
         if r.video.error:
@@ -84,19 +128,18 @@ def plan(results: list[SyncResult], pattern: str, include_audio: bool) -> list[R
         vdst = unique(r.video.path.with_name(b + r.video.path.suffix))
         if vdst != r.video.path:
             items.append(RenameItem(r.video.path, vdst, "video", r, review))
-        if include_audio and r.audio is not None and r.offset is not None and uses.get(r.audio.path) == 1:
-            vb = vdst.stem
-            prefix = base_name(r.slate, "", "corto")
-            for m in r.audio.members:
-                if pattern == "corto_original":
-                    ab = f"{prefix}_{_OUR_PREFIX.sub('', m.path.stem)}"
-                else:
-                    # sin nombre original: se conserva el sufijo de pista (Tr1, LR…) para que no choquen
-                    suf = m.path.stem[len(re.sub(r'(?:[_\-\s](?:tr\s?\w{1,2}|lr|ms|mix\w?|ch\s?\d+|\d{1,2})|s\d{2})$', '', m.path.stem, flags=re.I)):]
-                    ab = f"{vb}{suf}" if suf else vb
-                adst = unique(m.path.with_name(_BAD.sub("_", ab) + m.path.suffix))
-                if adst != m.path:
-                    items.append(RenameItem(m.path, adst, "audio", r, review))
+        if include_audio and r.audio is not None and r.offset is not None:
+            members = list(r.audio.members) + [m for e in r.extras for m in e.audio.members]
+            for m in members:
+                if uses.get(m.path) == 1:
+                    add_audio(m, r.slate, vdst.stem, r, review)
+    # Audios clasificados a mano (aunque no se hayan sincronizado)
+    if include_audio:
+        for row in audio_rows or []:
+            sl = row.slate
+            if sl is None or not sl.scene or not sl.take or row.info.path in planned:
+                continue
+            add_audio(row.info, sl, base_name(sl, row.info.path.stem, "corto"), row, bool(sl.review))
     return items
 
 

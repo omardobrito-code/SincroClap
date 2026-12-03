@@ -26,6 +26,7 @@ from . import catalog
 from .catalog import AudioRow
 from .engine import SyncResult
 from .media import probe, scan_folder
+from .groups import MIC_PRESETS
 from .report import METHOD_LABEL, STATUS_LABEL
 
 MODES = [("auto", "Automático: forma de onda y, si falla, claqueta"),
@@ -76,9 +77,10 @@ QTableWidget::item:selected { background: #2f3035; }
 
 STATUS_COLOR = {"ok": "#6fd39f", "revisar": "#f0c065", "fallo": "#f2a49d"}
 
-COLS = ["Tipo", "Archivo", "Valoración", "Escena", "Plano", "Toma", "Fuente", "Estado", "Audio sincronizado",
-        "Método", "Desfase", "Confianza", "Duración"]
-(C_TYPE, C_NAME, C_RATE, C_SC, C_SH, C_TK, C_SRC, C_STATE, C_AUDIO, C_METHOD, C_OFF, C_CONF, C_DUR) = range(len(COLS))
+COLS = ["Tipo", "Archivo", "Valoración", "Escena", "Plano", "Toma", "Mic / pista", "Fuente", "Estado",
+        "Audio sincronizado", "Método", "Desfase", "Confianza", "Duración"]
+(C_TYPE, C_NAME, C_RATE, C_SC, C_SH, C_TK, C_MIC, C_SRC, C_STATE, C_AUDIO, C_METHOD, C_OFF, C_CONF,
+ C_DUR) = range(len(COLS))
 SLATE_COLS = {C_SC: "scene", C_SH: "shot", C_TK: "take"}
 
 
@@ -92,6 +94,13 @@ def row_path(row) -> Path:
 
 def row_info(row):
     return row.video if is_video(row) else row.info
+
+
+def slate_key(sl):
+    """Clave de emparejado: escena + plano + toma (hace falta al menos escena y toma)."""
+    if sl is None or not sl.scene or not sl.take:
+        return None
+    return (sl.scene.upper(), (sl.shot or "").upper(), sl.take.upper())
 
 
 class DropZone(QFrame):
@@ -329,6 +338,7 @@ class MainWindow(QMainWindow):
         self.table.itemChanged.connect(self.on_item_changed)
         self.rows: list = []
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.ResizeToContents)
         for c, wdt in ((C_NAME, 230), (C_AUDIO, 170)):
@@ -431,16 +441,36 @@ class MainWindow(QMainWindow):
             if p in saved:
                 r.rating = saved[p]["rating"]
                 r.slate = saved[p]["slate"]
+                if not is_video(r) and saved[p].get("mic"):
+                    r.info.mic = saved[p]["mic"]
             if src is not None:            # lo editado en esta sesión manda
                 r.rating = src.rating or r.rating
                 r.slate = src.slate or r.slate
+                if not is_video(r) and src.info.mic:
+                    r.info.mic = src.info.mic
         for b in (self.open_report, self.open_folder, self.reexport):
             b.setEnabled(False)
         self._fill_rows(rows)
-        self.rename_btn.setEnabled(any(is_video(r) and r.slate is not None and r.slate.scene and r.slate.take for r in rows))
+        self.rename_btn.setEnabled(any(r.slate is not None and r.slate.scene and r.slate.take for r in rows))
         n_saved = sum(1 for r in rows if row_path(r) in saved)
         self.summary.setText(f"{len(videos)} videos · {len(audios)} audios" +
                              (f" · {n_saved} con clasificación guardada" if n_saved else ""))
+
+    def _manual_pairs(self) -> dict:
+        """Videos y audios con la misma escena / plano / toma: verificados a mano como la misma toma."""
+        audios: dict = {}
+        for r in self.rows:
+            k = slate_key(r.slate) if not is_video(r) else None
+            if k:
+                audios.setdefault(k, []).append(r.info.path)
+        return {r.video.path: audios[slate_key(r.slate)] for r in self.rows
+                if is_video(r) and slate_key(r.slate) in audios}
+
+    def _selected_rows(self, r) -> list:
+        """Si la fila editada está dentro de una selección de varias filas, el cambio va a todas."""
+        sel = sorted({i.row() for i in self.table.selectionModel().selectedRows()})
+        rows = [self.rows[i] for i in sel if i < len(self.rows)]
+        return rows if (len(rows) > 1 and r in rows) else [r]
 
     def _apply_filter(self, *_):
         k = self.show_kind.currentData()
@@ -539,6 +569,8 @@ class MainWindow(QMainWindow):
             return
         s.skip_slate = {r.video.path for r in self.rows if is_video(r) and r.slate is not None
                         and r.slate.source == "manual" and r.slate.scene and r.slate.take}
+        s.manual_pairs = {} if order_only else self._manual_pairs()
+        s.mics = {r.info.path: r.info.mic for r in self.rows if not is_video(r) and r.info.mic}
         self.preview.release()
         self.summary.setText("")
         self.open_report.setEnabled(False); self.open_folder.setEnabled(False); self.reexport.setEnabled(False)
@@ -632,8 +664,10 @@ class MainWindow(QMainWindow):
         for c in (C_STATE, C_AUDIO, C_METHOD, C_OFF, C_CONF):
             self.table.setColumnHidden(c, not sync_cols)
         nv = sum(is_video(r) for r in self.rows)
-        self.list_info.setText(f"{nv} videos · {len(self.rows) - nv} audios — doble clic en Archivo, Escena, Plano o "
-                               "Toma para editar; clic en una fila para verla.")
+        npairs = len(self._manual_pairs())
+        self.list_info.setText(f"{nv} videos · {len(self.rows) - nv} audios"
+                               + (f" · {npairs} tomas emparejadas a mano" if npairs else "")
+                               + " — doble clic para editar; Ctrl/Shift + clic para varias filas.")
         self._update_save()
 
     def _cell(self, text, editable=False, color=None, tip=None, bold=False):
@@ -664,6 +698,12 @@ class MainWindow(QMainWindow):
             t.setItem(i, c, self._cell((getattr(sl, k) or "") if sl else "", editable=True,
                                        color=STATUS_COLOR["revisar"] if (sl is not None and sl.review) else None,
                                        tip="Doble clic para corregir"))
+        if vid:
+            t.setItem(i, C_MIC, self._cell(""))
+            t.removeCellWidget(i, C_MIC)
+        else:
+            t.setItem(i, C_MIC, self._cell(""))
+            t.setCellWidget(i, C_MIC, self._mic_combo(r))
         src = (sl.source + (" · revisar" if sl.review else "")) if sl else ""
         t.setItem(i, C_SRC, self._cell(src, tip="\n".join(f"{k}: {v}" for k, v in sl.detail.items()) if sl else None))
         dur = float(info.duration or 0)
@@ -699,6 +739,33 @@ class MainWindow(QMainWindow):
         cb.currentIndexChanged.connect(lambda _i, r=r, cb=cb: self.set_rating(r, cb.currentData()))
         return cb
 
+    def _mic_combo(self, r) -> QComboBox:
+        cb = QComboBox()
+        cb.setEditable(True)
+        cb.addItem("")
+        cb.addItems(MIC_PRESETS)
+        if r.info.mic and r.info.mic not in MIC_PRESETS:
+            cb.addItem(r.info.mic)
+        cb.setCurrentText(r.info.mic or "")
+        cb.lineEdit().setPlaceholderText("—")
+        cb.setToolTip("Micrófono o pista: ordena las pistas en la línea de tiempo y se usa al renombrar.\n"
+                      "Se puede escribir uno propio. Con varias filas seleccionadas, se aplica a todas.")
+        cb.currentTextChanged.connect(lambda txt, r=r: self.set_mic(r, txt))
+        return cb
+
+    def set_mic(self, r, mic):
+        mic = (mic or "").strip() or None
+        for x in self._selected_rows(r):
+            if is_video(x) or x.info.mic == mic:
+                continue
+            x.info.mic = mic
+            if x is not r and x in self.rows:
+                cb = self.table.cellWidget(self.rows.index(x), C_MIC)
+                if cb is not None:
+                    cb.blockSignals(True); cb.setCurrentText(mic or ""); cb.blockSignals(False)
+        r.info.mic = mic
+        self._dirty()
+
     def _dirty(self):
         if self.job:
             self.reexport.setText("Exportar… ●")
@@ -713,7 +780,11 @@ class MainWindow(QMainWindow):
         self.save_btn.setText(f"Guardar cambios ({pend} nombres)" if pend else
                               ("Guardar cambios ●" if unsaved else "Guardar cambios"))
 
-    def set_rating(self, r, rating):
+    def set_rating(self, r, rating, _multi=True):
+        if _multi:
+            for x in self._selected_rows(r):
+                if x is not r:
+                    self.set_rating(x, rating, _multi=False)
         r.rating = rating
         if r in self.rows:
             cb = self.table.cellWidget(self.rows.index(r), C_RATE)
@@ -735,7 +806,7 @@ class MainWindow(QMainWindow):
         r.slate.source = "manual"
         r.slate.review = False
         r.slate.confidence = 1.0
-        self.rename_btn.setEnabled(any(is_video(x) and x.slate is not None and x.slate.scene and x.slate.take
+        self.rename_btn.setEnabled(any(x.slate is not None and x.slate.scene and x.slate.take
                                        for x in self.rows))
         if r in self.rows:
             self.table.blockSignals(True)
@@ -749,9 +820,11 @@ class MainWindow(QMainWindow):
             return
         r = self.rows[row]
         if col in SLATE_COLS:
-            self._set_slate(r, **{SLATE_COLS[col]: it.text()})
-            if self.preview.result is r:
-                self.preview._fill_slate()
+            text = it.text()            # la celda se recrea al actualizar la fila: leer antes
+            for x in self._selected_rows(r):
+                self._set_slate(x, **{SLATE_COLS[col]: text})
+                if self.preview.result is x:
+                    self.preview._fill_slate()
         elif col == C_NAME:
             info = row_info(r)
             text = it.text().strip()
@@ -839,7 +912,7 @@ class MainWindow(QMainWindow):
             self.status.setText(" ".join(msg))
 
     def do_rename(self):
-        dlg = RenameDialog(self, [r for r in self.rows if is_video(r)])
+        dlg = RenameDialog(self, [r for r in self.rows if is_video(r)], [r for r in self.rows if not is_video(r)])
         if dlg.exec() != QDialog.Accepted:
             return
         done, errors, current = self._apply_renames(dlg.items)
@@ -955,9 +1028,10 @@ class ExportDialog(QDialog):
 class RenameDialog(QDialog):
     """Vista previa del renombrado: nombre actual → nombre nuevo, con casillas para elegir."""
 
-    def __init__(self, parent, video_rows: list):
+    def __init__(self, parent, video_rows: list, audio_rows: list | None = None):
         super().__init__(parent)
         self.video_rows = video_rows
+        self.audio_rows = audio_rows or []
         self.setWindowTitle("Renombrar archivos según la claqueta")
         self.resize(900, 560)
         lay = QVBoxLayout(self)
@@ -972,7 +1046,7 @@ class RenameDialog(QDialog):
         for k, label in renamer.PATTERNS.items():
             self.pattern.addItem(label, k)
         opts.addWidget(self.pattern, 1)
-        self.with_audio = QCheckBox("Renombrar también los audios del grabador de cada toma")
+        self.with_audio = QCheckBox("Renombrar también los audios de cada toma (con su micrófono)")
         self.with_audio.setChecked(True)
         opts.addWidget(self.with_audio)
         lay.addLayout(opts)
@@ -1003,7 +1077,8 @@ class RenameDialog(QDialog):
         self._refresh()
 
     def _refresh(self, *_):
-        self.items = renamer.plan(self.video_rows, self.pattern.currentData(), self.with_audio.isChecked())
+        self.items = renamer.plan(self.video_rows, self.pattern.currentData(), self.with_audio.isChecked(),
+                                  self.audio_rows)
         self.table.blockSignals(True)
         self.table.setRowCount(len(self.items))
         for i, it in enumerate(self.items):

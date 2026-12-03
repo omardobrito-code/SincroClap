@@ -1,4 +1,4 @@
-# SincroClap 0.6
+# SincroClap 0.7
 
 Sincronización masiva de audio y video para DaVinci Resolve, Premiere Pro y Final Cut Pro (Windows y macOS).
 
@@ -15,6 +15,16 @@ La app analiza una carpeta de videos y una de audios del grabador, encuentra qu�
 - **Mostrar** solo videos, solo audios o ambos.
 
 **Guardar cambios** aplica los nombres nuevos y guarda la clasificación en un archivo `SincroClap_clasificacion.json` dentro de cada carpeta, así la retomás otro día (o en otra computadora, si copiás la carpeta). Los registros para deshacer renombrados quedan en `SincroClap_registros`.
+
+**Emparejar a mano.** Si un video y uno o más audios tienen la **misma escena, plano y toma**, SincroClap los toma como verificados: al sincronizar no busca entre todos los audios, solo calcula el desfase de esos. Si un audio viene de otro grabador (por ejemplo, un corbatero con su propia grabadora), se ubica por separado comparándolo con el primero. Si para alguno no se puede calcular el desfase, se coloca al inicio del video con un marcador **REVISAR**. Para cargar los datos rápido, seleccioná varias filas (Ctrl o Shift + clic) y escribí escena, plano o toma en una de ellas: se aplica a todas las seleccionadas.
+
+> Un audio largo que cubre varias tomas (un corbatero grabando todo el día) conviene dejarlo **sin** escena / plano / toma: la app lo encuentra sola en cada toma. Si se lo clasifica con una toma, queda reservado para esa.
+
+**Mic / pista.** Para los audios hay una columna con Boom 1-4 y Corbatero 1-4 (o un nombre propio). Sirve para:
+
+- **Ordenar las pistas** en la línea de tiempo: el mismo micrófono va siempre a la misma pista en todas las tomas (Boom 1, Boom 2…, Corbatero 1…, y después las pistas sin asignar).
+- **Nombrar los clips** en la línea de tiempo (`Boom 1 · ZOOM0001_Tr1`).
+- **Renombrar archivos:** `E03_P02_T01_Boom1_ZOOM0001_Tr1.WAV`.
 
 **2. Seguir (opcional).** Con **Sincronizar**, **Ordenar** o **Sincronizar y ordenar** se analizan los archivos. Lo que clasificaste se respeta: las escenas cargadas a mano no se vuelven a leer de la claqueta, y las valoraciones y los nombres nuevos se mantienen.
 

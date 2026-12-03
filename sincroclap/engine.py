@@ -10,7 +10,7 @@ from typing import Callable, Optional
 import numpy as np
 
 from . import clapper, waveform
-from .groups import AudioGroup, group_audio
+from .groups import AudioGroup, group_audio, mic_key
 from . import slate as slate_mod
 from .slate import SlateInfo
 from .media import MediaInfo, encode_jpeg, grab_frame_rgb, load_audio, probe, scan_folder
@@ -35,6 +35,8 @@ class Settings:
     extra_accept_ratio: float = 2.5    # relación de pico mínima para sumar un grabador extra
     read_slate: bool = True            # leer escena/plano/toma (claqueta, voz, metadatos, nombre)
     skip_slate: set = field(default_factory=set)   # videos ya clasificados a mano: no se vuelven a leer
+    manual_pairs: dict = field(default_factory=dict)  # video -> [audios] con la misma escena/plano/toma
+    mics: dict = field(default_factory=dict)          # audio -> micrófono (Boom 1, Corbatero 2…)
 
 
 @dataclass
@@ -117,13 +119,13 @@ class Engine:
     def _gwf(self, g: AudioGroup) -> np.ndarray:
         if len(g.members) == 1:
             return self._wf(g.path)
-        key = Path(str(g.path) + "#mix")
+        key = Path("#mix|" + "|".join(str(m.path) for m in g.members))
         if key not in self._wf_cache:
             self._wf_cache[key] = self._mix(g, lambda m: load_audio(m.path, sr=waveform.SR))
         return self._wf_cache[key]
 
     def _audio_clap(self, g: AudioGroup, tail: bool = False) -> Optional[clapper.ClapAudio]:
-        key = (g.path, tail)
+        key = (tuple(m.path for m in g.members), tail)
         if key not in self._clap_cache:
             try:
                 secs = self.s.clap_search_seconds
@@ -169,6 +171,8 @@ class Engine:
             info = probe(f)
             (videos if i < len(vfiles) else audios).append(info)
         audios_ok = [a for a in audios if a.error is None and a.has_audio]
+        for a in audios_ok:
+            a.mic = self.s.mics.get(a.path)
         if self.s.group_tracks:
             groups = group_audio(audios_ok)
         else:
@@ -194,8 +198,26 @@ class Engine:
             self.progress(1.0, "Listo")
             return RunOutput(results=results, audios=[], clock_offset=None, unused_audio=[], warnings=warnings)
 
+        # ---------- Pasada 0: tomas emparejadas a mano (misma escena / plano / toma)
+        paired_paths = {Path(a) for lst in self.s.manual_pairs.values() for a in lst}
+        manual = [r for r in pending if r.video.path in self.s.manual_pairs]
+        for i, r in enumerate(manual):
+            self._check_cancel()
+            self.progress(0.10 + 0.10 * i / max(1, len(manual)), f"Emparejado a mano: {r.video.name}")
+            want = {Path(a) for a in self.s.manual_pairs[r.video.path]}
+            subgroups = []
+            for g in groups:                    # se respeta qué pistas vienen del mismo grabador
+                ms = [m for m in g.members if m.path in want]
+                if ms:
+                    subgroups.append(AudioGroup(sorted(ms, key=mic_key)))
+            if subgroups:
+                self._sync_manual(r, subgroups)
+        # Los audios emparejados a mano no compiten en la búsqueda automática
+        audios = [g for g in groups if not any(m.path in paired_paths for m in g.members)]
+        pending = [r for r in pending if r not in manual]
+
         # ---------- Pasada 1: forma de onda
-        if self.s.mode in ("auto", "waveform"):
+        if self.s.mode in ("auto", "waveform") and audios:
             with_audio = [r for r in pending if r.video.has_audio]
             for i, r in enumerate(with_audio):
                 self._check_cancel()
@@ -208,7 +230,7 @@ class Engine:
         clock = statistics.median(clock_offsets) if clock_offsets else None
 
         # ---------- Pasada 2: claqueta
-        if self.s.mode in ("auto", "clap"):
+        if self.s.mode in ("auto", "clap") and audios:
             todo = [r for r in pending if r.offset is None]
             used = {r.audio.path for r in results if r.audio is not None}
             for i, r in enumerate(todo):
@@ -220,7 +242,7 @@ class Engine:
 
         # ---------- Pasada 3: otros grabadores de la misma toma (corbateros, cámara de audio extra…)
         if self.s.extra_recorders and len(audios) > 1:
-            synced = [r for r in results if r.offset is not None and r.audio is not None]
+            synced = [r for r in results if r.offset is not None and r.audio is not None and r not in manual]
             for i, r in enumerate(synced):
                 self._check_cancel()
                 self.progress(0.80 + 0.07 * i / max(1, len(synced)), f"Otros grabadores: {r.video.name}")
@@ -231,11 +253,14 @@ class Engine:
             self._slate_pass(results, warnings, 0.87, 0.97)
 
         self.progress(0.97, "Preparando resultados…")
-        used_paths = {r.audio.path for r in results if r.audio is not None and r.offset is not None}
-        used_paths |= {e.audio.path for r in results for e in r.extras}
-        unused = [a for a in audios if a.path not in used_paths]
+        used_paths = {m.path for r in results if r.audio is not None and r.offset is not None for m in r.audio.members}
+        used_paths |= {m.path for r in results for e in r.extras for m in e.audio.members}
+        unused = [g for g in groups if not any(m.path in used_paths for m in g.members)]
+        if manual:
+            warnings.append(f"{len(manual)} toma{'s' if len(manual) > 1 else ''} emparejada{'s' if len(manual) > 1 else ''} "
+                            "a mano por escena / plano / toma.")
         self.progress(1.0, "Listo")
-        return RunOutput(results=results, audios=audios, clock_offset=clock, unused_audio=unused, warnings=warnings)
+        return RunOutput(results=results, audios=groups, clock_offset=clock, unused_audio=unused, warnings=warnings)
 
     # ------------------------------------------------------------------ forma de onda
     def _expected_d(self, v: MediaInfo, a: AudioGroup, clock: Optional[float]) -> Optional[float]:
@@ -378,6 +403,93 @@ class Engine:
         if clock is not None and exp_d is not None and abs(d - exp_d) > 30:
             r.status = "revisar"
             r.notes.append("La hora de grabación no coincide con el audio elegido.")
+
+    # ------------------------------------------------------------------ emparejado a mano
+    def _sync_manual(self, r: SyncResult, subgroups: list[AudioGroup]):
+        """El par ya está verificado a mano: solo se calcula el desfase de cada grabador.
+        Si no se puede, el audio se coloca al inicio del video y la toma queda para revisar."""
+        v = r.video
+        vdur = float(v.duration)
+        cam = None
+        if v.has_audio:
+            try:
+                cam = self._wf(v.path)
+                if cam.size == 0 or float(np.sqrt(np.mean(cam ** 2))) < 1e-4:
+                    cam = None
+            except Exception:
+                cam = None
+        found: list[tuple[AudioGroup, float, str, float]] = []
+        pending: list[AudioGroup] = []
+        for g in subgroups:
+            res = None
+            if cam is not None:
+                try:
+                    res = waveform.correlate(cam, self._gwf(g))
+                except Exception:
+                    res = None
+            if res is not None and res.ratio >= self.s.wf_accept_ratio and \
+                    waveform.overlap_ok(res.offset, vdur, float(g.duration)):
+                conf = float(np.clip((res.ratio - 1.0) / (self.s.wf_ok_ratio * 2 - 1.0), 0, 1))
+                found.append((g, float(res.offset), "forma de onda", conf))
+            else:
+                pending.append(g)
+        def try_clap(g) -> bool:
+            tmp = SyncResult(video=v)
+            try:
+                self._sync_clap(tmp, [g], None, set())
+            except InterruptedError:
+                raise
+            except Exception:
+                tmp.offset = None
+            if tmp.clap_video_time is not None and r.clap_video_time is None:
+                r.clap_video_time, r.thumbs = tmp.clap_video_time, tmp.thumbs
+            if tmp.offset is None:
+                return False
+            found.append((g, tmp.offset, "claqueta", tmp.confidence))
+            if r.clap_audio_time is None:
+                r.clap_audio_time = tmp.clap_audio_time
+            r.thumbs = r.thumbs or tmp.thumbs
+            return True
+
+        def try_against_reference(g) -> bool:
+            ref = SyncResult(video=v, audio=found[0][0], offset=found[0][1])
+            self._find_extras(ref, [g])
+            if ref.extras:
+                found.append((g, ref.extras[0].offset, "forma de onda", 0.9))
+                return True
+            return False
+
+        # 1) si ningún grabador coincidió con el audio de cámara, ubicar uno por claqueta (en orden de micrófono)
+        if not found:
+            for g in list(pending):
+                if try_clap(g):
+                    pending.remove(g)
+                    break
+        # 2) los demás grabadores contra el ya ubicado (sirve con video mudo y con archivos largos)
+        if found:
+            for g in list(pending):
+                if try_against_reference(g):
+                    pending.remove(g)
+        # 3) lo que quede, por su propia claqueta
+        for g in list(pending):
+            if try_clap(g):
+                pending.remove(g)
+        for g in pending:                        # sin desfase calculable: al inicio, para revisar
+            found.append((g, 0.0, "al inicio", 0.0))
+
+        found.sort(key=lambda f: (f[2] == "al inicio", mic_key(f[0].main)))
+        g0, off0, how0, conf0 = found[0]
+        r.audio, r.offset, r.method = g0, off0, "manual"
+        r.extras = [ExtraTrack(audio=g, offset=off, ratio=0.0) for g, off, _h, _c in found[1:]]
+        r.confidence = min(c for *_x, c in found)
+        r.status = "revisar" if any(h == "al inicio" for _g, _o, h, _c in found) or r.confidence < 0.5 else "ok"
+        r.notes.append("Emparejado a mano por escena / plano / toma.")
+        for g, off, how, _c in found:
+            label = ", ".join(m.mic or m.name for m in g.members)
+            if how == "al inicio":
+                r.notes.append(f"{label}: no se pudo calcular el desfase, colocado al inicio del video.")
+            else:
+                r.notes.append(f"{label}: desfase por {how} ({off:+.3f} s).")
 
     # ------------------------------------------------------------------ grabadores extra
     def _find_extras(self, r: SyncResult, audios: list[AudioGroup]):

@@ -61,7 +61,7 @@ def load(paths: list[Path]) -> dict[Path, dict]:
                 cache[folder] = {}
         e = cache[folder].get(p.name)
         if e:
-            out[p] = {"rating": e.get("valoracion"), "slate": _slate_from_dict(e.get("claqueta"))}
+            out[p] = {"rating": e.get("valoracion"), "slate": _slate_from_dict(e.get("claqueta")), "mic": e.get("mic")}
     return out
 
 
@@ -73,6 +73,8 @@ def save(rows: list) -> list[Path]:
         entry = {}
         if r.rating:
             entry["valoracion"] = r.rating
+        if not hasattr(r, "video") and r.info.mic:
+            entry["mic"] = r.info.mic
         sd = _slate_to_dict(r.slate)
         if sd:
             entry["claqueta"] = sd

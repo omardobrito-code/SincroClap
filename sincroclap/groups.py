@@ -27,6 +27,19 @@ _SUFFIX = re.compile(
 _MIX_HINT = re.compile(r"(?:^|[_\-\s])(?:tr)?(?:lr|ms|mix[lr]?)$", re.IGNORECASE)
 
 
+MIC_PRESETS = [f"Boom {i}" for i in range(1, 5)] + [f"Corbatero {i}" for i in range(1, 5)]
+
+
+def mic_key(m: MediaInfo):
+    """Orden de pistas: Boom 1-4, Corbatero 1-4, otros micrófonos escritos a mano, sin asignar."""
+    mic = (m.mic or "").strip()
+    if mic in MIC_PRESETS:
+        return (0, MIC_PRESETS.index(mic), "", _natural_key(m.path.stem))
+    if mic:
+        return (1, 0, mic.lower(), _natural_key(m.path.stem))
+    return (2, 0, "", _natural_key(m.path.stem))
+
+
 def base_name(stem: str) -> str:
     """Nombre de la toma sin el sufijo de pista."""
     return _SUFFIX.sub("", stem)

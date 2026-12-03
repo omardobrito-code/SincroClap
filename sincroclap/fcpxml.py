@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .engine import SyncResult
 from .media import MediaInfo, frame_duration_for
-from .timeline import build_layout, floor_to
+from .timeline import build_layout, floor_to, slot_label
 
 
 def _t(x: Fraction) -> str:
@@ -92,10 +92,13 @@ def write_fcpxml(results: list[SyncResult], path: Path, timeline_name: str = "Si
         if v.has_audio:
             clip.set("audioRole", "dialogue")
         # Cada pista de audio en su propio carril (lane -1, -2, …) => pistas separadas en Resolve
-        for lane, p in enumerate(c.audio, start=1):
+        for p in c.audio:
+            lane = lay.slots.index(p.slot) + 1          # mismo micrófono, misma pista en todas las tomas
             m = p.media
             sr = m.sample_rate or 48000
-            ET.SubElement(clip, "asset-clip", ref=asset_id(m, False), name=m.path.stem, lane=str(-lane),
+            label = slot_label(p.slot)
+            ET.SubElement(clip, "asset-clip", ref=asset_id(m, False),
+                          name=f"{label} · {m.path.stem}" if label else m.path.stem, lane=str(-lane),
                           offset=_t(v.tc_start + p.pos), duration=_t(p.dur),
                           start=_t(Fraction(round(m.tc_start * sr), sr) + p.src_in), audioRole="dialogue")
         for t, text in c.markers:

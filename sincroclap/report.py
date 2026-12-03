@@ -16,6 +16,7 @@ METHOD_LABEL = {
     "clap-audio": "Claqueta (audio cámara)",
     "none": "—",
     "sin-sincro": "Sin sincronizar (audio propio)",
+    "manual": "Emparejado a mano",
     "error": "Error de lectura",
 }
 STATUS_LABEL = {"ok": "OK", "revisar": "Revisar", "fallo": "Sin sincronizar"}

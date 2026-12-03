@@ -50,23 +50,30 @@ def write_xmeml(results: list[SyncResult], path: Path, timeline_name: str = "Sin
         return int(round(Fraction(x) / fd))
 
     # ---------- reparto en pistas: (clip, archivo, canal, pos, in, dur)
-    audio_items: list[list[tuple]] = []         # por pista
+    # Pistas fijas: primero los canales de cámara, después cada micrófono / pista (un canal por pista mono)
+    cam_tracks = max([max(1, c.video.channels or 1) for c in lay.clips if c.video.has_audio] or [0])
+    width = {s: 1 for s in lay.slots}
+    for c in lay.clips:
+        for p in c.audio:
+            width[p.slot] = max(width[p.slot], max(1, p.media.channels or 1))
+    base, acc = {}, cam_tracks
+    for s in lay.slots:
+        base[s] = acc
+        acc += width[s]
+    audio_items: list[list[tuple]] = [[] for _ in range(acc)]   # por pista
     per_clip_audio: list[list[tuple[int, tuple]]] = []
     for c in lay.clips:
-        items = []
+        mine = []
         v = c.video
         if v.has_audio:
             for ch in range(1, max(1, v.channels or 1) + 1):
-                items.append((c, v, ch, Fraction(0), Fraction(0), c.dur))
+                it = (c, v, ch, Fraction(0), Fraction(0), c.dur)
+                audio_items[ch - 1].append(it); mine.append((ch - 1, it))
         for p in c.audio:
             for ch in range(1, max(1, p.media.channels or 1) + 1):
-                items.append((c, p.media, ch, p.pos, p.src_in, p.dur))
-        mine = []
-        for k, it in enumerate(items):
-            while len(audio_items) <= k:
-                audio_items.append([])
-            audio_items[k].append(it)
-            mine.append((k, it))
+                it = (c, p.media, ch, p.pos, p.src_in, p.dur)
+                k = base[p.slot] + ch - 1
+                audio_items[k].append(it); mine.append((k, it))
         per_clip_audio.append(mine)
 
     # ids
