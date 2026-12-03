@@ -1,0 +1,244 @@
+"""Panel de previsualización: reproduce el video o el audio del grabador de la fila elegida,
+salta a la claqueta y permite corregir escena / plano / toma mientras se mira."""
+
+from __future__ import annotations
+
+from typing import Callable, Optional
+
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtMultimediaWidgets import QVideoWidget
+from PySide6.QtWidgets import (
+    QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSlider,
+    QStackedLayout, QVBoxLayout, QWidget,
+)
+
+
+class Preview(QFrame):
+    slate_edited = Signal(object, str, str, str)     # resultado, escena, plano, toma
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("preview")
+        self.result = None
+        self._fps = 25.0
+        self._seeking = False
+        self._pending: Optional[int] = None      # posición a aplicar cuando termine de cargar
+        self._autoplay = False
+
+        self.player = QMediaPlayer(self)
+        self.audio = QAudioOutput(self)
+        self.player.setAudioOutput(self.audio)
+        self.video = QVideoWidget(self)
+        self.video.setMinimumHeight(200)
+        self.video.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.player.setVideoOutput(self.video)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(8)
+        self.title = QLabel("Previsualización"); self.title.setObjectName("dropTitle")
+        self.info = QLabel("Elegí un video en la tabla para verlo acá."); self.info.setObjectName("hint")
+        self.info.setWordWrap(True)
+        lay.addWidget(self.title)
+        lay.addWidget(self.info)
+
+        # Video, o un cartel cuando se reproduce solo audio
+        self.stack = QStackedLayout()
+        self.stack.addWidget(self.video)
+        self.audio_card = QLabel("🎙  Reproduciendo el audio del grabador"); self.audio_card.setAlignment(Qt.AlignCenter)
+        self.audio_card.setObjectName("audioCard")
+        self.stack.addWidget(self.audio_card)
+        box = QWidget(); box.setLayout(self.stack)
+        lay.addWidget(box, 1)
+
+        src_row = QHBoxLayout()
+        src_row.addWidget(QLabel("Fuente"))
+        self.source = QComboBox()
+        self.source.currentIndexChanged.connect(self._source_changed)
+        src_row.addWidget(self.source, 1)
+        lay.addLayout(src_row)
+
+        self.slider = QSlider(Qt.Horizontal); self.slider.setRange(0, 0)
+        self.slider.sliderPressed.connect(lambda: setattr(self, "_seeking", True))
+        self.slider.sliderReleased.connect(self._slider_released)
+        self.slider.sliderMoved.connect(lambda v: self.time.setText(self._fmt(v)))
+        lay.addWidget(self.slider)
+
+        ctl = QHBoxLayout(); ctl.setSpacing(6)
+        self.b_clap = QPushButton("⏮ Claqueta"); self.b_clap.setToolTip("Ir a 1 segundo antes del golpe de claqueta")
+        self.b_prev = QPushButton("◀︎ 1 fr"); self.b_prev.setToolTip("Retroceder un cuadro (tecla ←)")
+        self.b_play = QPushButton("▶  Reproducir"); self.b_play.setToolTip("Reproducir / pausar (barra espaciadora)")
+        self.b_next = QPushButton("1 fr ▶︎"); self.b_next.setToolTip("Avanzar un cuadro (tecla →)")
+        self.time = QLabel("00:00:00:00"); self.time.setObjectName("timecode")
+        self.b_clap.clicked.connect(self.go_clap)
+        self.b_prev.clicked.connect(lambda: self.step(-1))
+        self.b_next.clicked.connect(lambda: self.step(1))
+        self.b_play.clicked.connect(self.toggle)
+        for b in (self.b_clap, self.b_prev, self.b_play, self.b_next):
+            ctl.addWidget(b)
+        ctl.addStretch(1)
+        ctl.addWidget(self.time)
+        lay.addLayout(ctl)
+
+        # Corrección rápida de escena / plano / toma
+        form = QGridLayout(); form.setHorizontalSpacing(8)
+        form.addWidget(QLabel("Escena"), 0, 0); form.addWidget(QLabel("Plano"), 0, 1); form.addWidget(QLabel("Toma"), 0, 2)
+        self.e_scene, self.e_shot, self.e_take = QLineEdit(), QLineEdit(), QLineEdit()
+        for i, e in enumerate((self.e_scene, self.e_shot, self.e_take)):
+            e.setMaxLength(6)
+            e.returnPressed.connect(self.apply_slate)
+            form.addWidget(e, 1, i)
+        self.b_apply = QPushButton("Guardar"); self.b_apply.setToolTip("Guardar escena / plano / toma (Enter)")
+        self.b_apply.clicked.connect(self.apply_slate)
+        form.addWidget(self.b_apply, 1, 3)
+        self.slate_src = QLabel(""); self.slate_src.setObjectName("hint"); self.slate_src.setWordWrap(True)
+        form.addWidget(self.slate_src, 2, 0, 1, 4)
+        lay.addLayout(form)
+
+        self.player.positionChanged.connect(self._pos)
+        self.player.durationChanged.connect(lambda d: self.slider.setRange(0, d))
+        self.player.playbackStateChanged.connect(self._state)
+        self.player.mediaStatusChanged.connect(self._status)
+
+        QShortcut(QKeySequence(Qt.Key_Space), self, activated=self.toggle, context=Qt.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence(Qt.Key_Left), self, activated=lambda: self.step(-1), context=Qt.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence(Qt.Key_Right), self, activated=lambda: self.step(1), context=Qt.WidgetWithChildrenShortcut)
+        self._enable(False)
+
+    # ------------------------------------------------------------------ carga
+    def _enable(self, on: bool):
+        for w in (self.source, self.slider, self.b_prev, self.b_play, self.b_next, self.e_scene, self.e_shot,
+                  self.e_take, self.b_apply):
+            w.setEnabled(on)
+        self.b_clap.setEnabled(on and self.result is not None and self._clap_time() is not None)
+
+    def _clap_time(self) -> Optional[float]:
+        r = self.result
+        if r is None:
+            return None
+        return r.clap_video_time
+
+    def load(self, r):
+        self.player.stop()
+        self.result = r
+        self._fps = float(r.video.fps) if r.video.fps else 25.0
+        self.title.setText(r.video.name)
+        bits = [f"{self._fps:.3f} fps · {float(r.video.duration):.1f} s"]
+        if r.audio is not None:
+            bits.append(f"audio: {r.audio.name}" + (f" ({r.offset:+.3f} s)" if r.offset is not None else ""))
+        self.info.setText(" · ".join(bits))
+        self.source.blockSignals(True)
+        self.source.clear()
+        self.source.addItem("Video (con su audio de cámara)", ("video", None))
+        if r.audio is not None and r.offset is not None:
+            for m in r.audio.members:
+                self.source.addItem(f"Audio del grabador: {m.name}", ("audio", m))
+        for e in r.extras:
+            for m in e.audio.members:
+                self.source.addItem(f"Grabador adicional: {m.name}", ("extra", (m, e.offset)))
+        self.source.blockSignals(False)
+        self._fill_slate()
+        self._set_source(("video", None), 0)
+        self._enable(True)
+
+    def _fill_slate(self):
+        sl = self.result.slate if self.result else None
+        self.e_scene.setText((sl.scene or "") if sl else "")
+        self.e_shot.setText((sl.shot or "") if sl else "")
+        self.e_take.setText((sl.take or "") if sl else "")
+        if sl is None:
+            self.slate_src.setText("Sin escena / plano / toma identificados: completalos a mano.")
+        else:
+            det = " · ".join(f"{k}: {v}" for k, v in sl.detail.items())
+            self.slate_src.setText(f"Fuente: {sl.source}" + (" (revisar)" if sl.review else "") + (f" — {det}" if det else ""))
+
+    def _offset_of(self, data) -> float:
+        """Segundos del archivo que corresponden a t=0 del video."""
+        kind, payload = data
+        if kind == "audio":
+            return float(self.result.offset) - self.result.audio.member_shift(payload)
+        if kind == "extra":
+            return float(payload[1])
+        return 0.0
+
+    def _set_source(self, data, video_time: float):
+        kind, payload = data
+        path = self.result.video.path if kind == "video" else (payload if kind == "audio" else payload[0]).path
+        self._cur = data
+        self.stack.setCurrentIndex(0 if kind == "video" else 1)
+        self._pending = int(max(0.0, video_time + self._offset_of(data)) * 1000)
+        self.player.setSource(QUrl.fromLocalFile(str(path)))
+
+    def _source_changed(self, idx: int):
+        if self.result is None or idx < 0:
+            return
+        # mantener el mismo instante de la toma al cambiar de fuente
+        t = self.player.position() / 1000 - self._offset_of(self._cur)
+        self._autoplay = self.player.playbackState() == QMediaPlayer.PlayingState
+        self._set_source(self.source.itemData(idx), t)
+
+    def _status(self, st):
+        if st in (QMediaPlayer.LoadedMedia, QMediaPlayer.BufferedMedia) and self._pending is not None:
+            pos, self._pending = self._pending, None
+            self.player.setPosition(pos)
+            if self._autoplay:
+                self._autoplay = False
+                self.player.play()
+
+    # ------------------------------------------------------------------ reproducción
+    def toggle(self):
+        if self.result is None:
+            return
+        if self.player.playbackState() == QMediaPlayer.PlayingState:
+            self.player.pause()
+        else:
+            self.player.play()
+
+    def step(self, frames: int):
+        if self.result is None:
+            return
+        self.player.pause()
+        self.player.setPosition(max(0, int(self.player.position() + frames * 1000 / self._fps)))
+
+    def go_clap(self):
+        t = self._clap_time()
+        if t is None:
+            return
+        self.player.setPosition(int(max(0.0, t - 1.0 + self._offset_of(self._cur)) * 1000))
+        self.player.play()
+
+    def _slider_released(self):
+        self._seeking = False
+        self.player.setPosition(self.slider.value())
+
+    def _fmt(self, ms: int) -> str:
+        t = ms / 1000
+        f = int(round((t - int(t)) * self._fps)) % max(1, int(round(self._fps)))
+        s = int(t)
+        return f"{s // 3600:02d}:{s // 60 % 60:02d}:{s % 60:02d}:{f:02d}"
+
+    def _pos(self, ms: int):
+        if not self._seeking:
+            self.slider.setValue(ms)
+        self.time.setText(self._fmt(ms))
+
+    def _state(self, st):
+        self.b_play.setText("⏸  Pausa" if st == QMediaPlayer.PlayingState else "▶  Reproducir")
+
+    def stop(self):
+        self.player.stop()
+
+    def release(self):
+        """Suelta el archivo abierto (Windows no deja renombrar un archivo en reproducción)."""
+        self.player.stop()
+        self.player.setSource(QUrl())
+
+    # ------------------------------------------------------------------ edición
+    def apply_slate(self):
+        if self.result is None:
+            return
+        self.slate_edited.emit(self.result, self.e_scene.text().strip().upper(),
+                               self.e_shot.text().strip().upper(), self.e_take.text().strip().upper())
+        self._fill_slate()

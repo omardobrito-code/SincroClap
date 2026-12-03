@@ -477,6 +477,7 @@ class Engine:
                 vc = clapper.detect_clap_video(v.path, self.s.clap_search_seconds, duration=vdur)
                 if vc is not None and vc.confidence >= 0.15:
                     clap_t = vc.time
+                    r.clap_video_time = clap_t      # para saltar a la claqueta en la previsualización
             except Exception:
                 pass
 

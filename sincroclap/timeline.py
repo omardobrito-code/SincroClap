@@ -120,7 +120,7 @@ def build_layout(results: list[SyncResult], include_unsynced: bool = True, order
                     p = _place(e.offset, e.audio, m, dur, vfd, "extra")
                     if p:
                         c.audio.append(p)
-            if r.method.startswith("clap") and r.clap_video_time is not None:
+            if r.clap_video_time is not None:
                 t = floor_to(Fraction(r.clap_video_time).limit_denominator(100000) + vfd / 2, vfd)
                 c.markers.append((t, "Claqueta"))
             if r.status != "ok":

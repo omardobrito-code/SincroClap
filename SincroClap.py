@@ -32,6 +32,30 @@ def self_test() -> int:
         asr = SlateASR()
         asr.transcribe(np.zeros(16000, dtype=np.float32))
 
+    # Previsualización: el reproductor de Qt tiene que poder abrir un video (convive con PyAV)
+    from PySide6.QtCore import QEventLoop, QTimer, QUrl
+    from PySide6.QtMultimedia import QMediaPlayer
+    with tempfile.TemporaryDirectory() as d:
+        mov = Path(d) / "prueba.mp4"
+        with av.open(str(mov), "w") as c:
+            vs = c.add_stream("mpeg4", rate=25)
+            vs.width, vs.height, vs.pix_fmt = 160, 96, "yuv420p"
+            for i in range(25):
+                fr = av.VideoFrame.from_ndarray(np.full((96, 160, 3), i * 8, np.uint8), format="rgb24")
+                for p in vs.encode(fr):
+                    c.mux(p)
+            for p in vs.encode(None):
+                c.mux(p)
+        player = QMediaPlayer()
+        player.setSource(QUrl.fromLocalFile(str(mov)))
+        loop = QEventLoop()
+        player.mediaStatusChanged.connect(lambda st: loop.quit() if st in (
+            QMediaPlayer.LoadedMedia, QMediaPlayer.InvalidMedia) else None)
+        QTimer.singleShot(10000, loop.quit)
+        loop.exec()
+        assert player.mediaStatus() == QMediaPlayer.LoadedMedia, f"reproductor: {player.mediaStatus()}"
+        player.setSource(QUrl())
+
     with tempfile.TemporaryDirectory() as d:
         wav = Path(d) / "test.wav"
         sr = 48000

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import traceback
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, 
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QSplitter, 
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame,
     QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
     QProgressBar, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
@@ -20,6 +21,7 @@ from . import resolve_script
 from .pipeline import JobOutput, default_out_dir, export, run_job
 from .slate import SlateInfo
 from . import renamer
+from .preview import Preview
 from .report import METHOD_LABEL, STATUS_LABEL
 
 MODES = [("auto", "Automático: forma de onda y, si falla, claqueta"),
@@ -29,6 +31,13 @@ MODES = [("auto", "Automático: forma de onda y, si falla, claqueta"),
 STYLE = """
 QMainWindow, QWidget#root, QDialog, QMessageBox { background: #1f2023; }
 QMessageBox QLabel, QDialog QLabel { color: #e9e7e2; }
+QFrame#preview { background: #1d1e21; border: 1px solid #2c2d31; border-radius: 8px; }
+QLabel#audioCard { background: #111214; color: #9c9a94; font-size: 15px; border-radius: 6px; }
+QLabel#timecode { font-family: Menlo, Consolas, monospace; font-size: 14px; color: #f2b544; }
+QSlider::groove:horizontal { height: 6px; background: #2c2d31; border-radius: 3px; }
+QSlider::sub-page:horizontal { background: #f2b544; border-radius: 3px; }
+QSlider::handle:horizontal { background: #e9e7e2; width: 14px; margin: -5px 0; border-radius: 7px; }
+QSplitter::handle { background: #17181a; }
 QToolTip { background: #2c2d31; color: #e9e7e2; border: 1px solid #4a4b50; padding: 4px; }
 QLabel { color: #e9e7e2; font-size: 13px; }
 QLabel#title { font-size: 22px; font-weight: 700; }
@@ -145,7 +154,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"SincroClap {__version__}")
-        self.resize(1060, 820)
+        self.resize(1360, 900)
         self.settings = QSettings("SincroClap", "SincroClap")
         self.worker: Worker | None = None
         self.job: JobOutput | None = None
@@ -262,7 +271,16 @@ class MainWindow(QMainWindow):
         hh.setSectionResizeMode(QHeaderView.ResizeToContents)
         hh.setSectionResizeMode(1, QHeaderView.Stretch)
         hh.setSectionResizeMode(2, QHeaderView.Stretch)
-        lay.addWidget(self.table, 1)
+        self.preview = Preview()
+        self.preview.slate_edited.connect(self.on_preview_slate)
+        self.table.currentCellChanged.connect(self.on_row_selected)
+        split = QSplitter(Qt.Horizontal)
+        split.addWidget(self.table)
+        split.addWidget(self.preview)
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 2)
+        split.setSizes([760, 520])
+        lay.addWidget(split, 1)
 
         end = QHBoxLayout()
         self.summary = QLabel(""); self.summary.setObjectName("hint")
@@ -388,6 +406,7 @@ class MainWindow(QMainWindow):
         s = Settings(mode="order" if order_only else self.mode.currentData(), clap_search_seconds=self.secs.value(),
                      group_tracks=self.mt_group.isChecked(), extra_recorders=self.mt_extra.isChecked())
         out = self.out.text().strip() or str(default_out_dir(Path(v)))
+        self.preview.stop()
         self.table.setRowCount(0)
         self.summary.setText("")
         self.open_report.setEnabled(False); self.open_folder.setEnabled(False); self.reexport.setEnabled(False)
@@ -476,28 +495,50 @@ class MainWindow(QMainWindow):
                 self.table.setItem(i, j, it)
         self.table.blockSignals(False)
 
+    def _set_slate(self, r, **vals):
+        if r.slate is None:
+            r.slate = SlateInfo(source="manual", confidence=1.0)
+        for k, v in vals.items():
+            setattr(r.slate, k, (v or "").strip().upper() or None)
+        r.slate.source = "manual"
+        r.slate.review = False
+        r.slate.confidence = 1.0
+        if self.job:
+            self.reexport.setEnabled(True)
+            self.rename_btn.setEnabled(any(x.slate is not None and x.slate.scene and x.slate.take
+                                           for x in self.job.run.results))
+        self.reexport.setText("Volver a exportar ●")
+        if r in self.rows:
+            row = self.rows.index(r)
+            self.table.blockSignals(True)
+            for c, k in ((6, "scene"), (7, "shot"), (8, "take")):
+                cell = self.table.item(row, c)
+                if cell:
+                    cell.setText(getattr(r.slate, k) or "")
+                    cell.setForeground(QColor("#e9e7e2"))
+            src = self.table.item(row, 9)
+            if src:
+                src.setText("manual")
+            self.table.blockSignals(False)
+
     def on_item_changed(self, it: QTableWidgetItem):
         col, row = it.column(), it.row()
         if col not in (6, 7, 8) or row >= len(self.rows):
             return
         r = self.rows[row]
-        if r.slate is None:
-            r.slate = SlateInfo(source="manual", confidence=1.0)
-        val = it.text().strip().upper() or None
-        setattr(r.slate, ("scene", "shot", "take")[col - 6], val)
-        r.slate.source = "manual"
-        r.slate.review = False
-        r.slate.confidence = 1.0
-        self.table.blockSignals(True)
-        src = self.table.item(row, 9)
-        if src:
-            src.setText("manual")
-        for c in (6, 7, 8):
-            cell = self.table.item(row, c)
-            if cell:
-                cell.setForeground(QColor("#e9e7e2"))
-        self.table.blockSignals(False)
-        self.reexport.setText("Volver a exportar ●")
+        self._set_slate(r, **{("scene", "shot", "take")[col - 6]: it.text()})
+        if self.preview.result is r:
+            self.preview._fill_slate()
+
+    def on_preview_slate(self, r, scene, shot, take):
+        self._set_slate(r, scene=scene, shot=shot, take=take)
+
+    def on_row_selected(self, row, _col, prev_row, _pc):
+        if row < 0 or row >= len(self.rows) or row == prev_row:
+            return
+        r = self.rows[row]
+        if r.video.error is None and r.video.has_video and self.preview.result is not r:
+            self.preview.load(r)
 
     def do_rename(self):
         if not self.job:
@@ -506,6 +547,8 @@ class MainWindow(QMainWindow):
         if dlg.exec() != QDialog.Accepted:
             return
         items = dlg.items
+        current = self.preview.result
+        self.preview.release()
         done, errors, log = renamer.apply(items, self.job.out_dir)
         try:
             export(self.job)        # las líneas de tiempo apuntan ahora a los nombres nuevos
@@ -513,6 +556,8 @@ class MainWindow(QMainWindow):
             errors.append((None, f"No se pudieron regenerar las líneas de tiempo: {e}"))
         self._fill_table(self.job)
         self._status_done(self.job)
+        if current is not None:
+            self.preview.load(current)
         if done:
             self.last_rename_log = log
             self.undo_btn.setVisible(True)
@@ -527,7 +572,11 @@ class MainWindow(QMainWindow):
     def do_undo(self):
         if not (self.job and self.last_rename_log):
             return
+        current = self.preview.result
+        self.preview.release()
         ok, errs = renamer.undo(self.last_rename_log, self.job.run.results)
+        if current is not None:
+            self.preview.load(current)
         try:
             export(self.job)
         except Exception:
@@ -578,9 +627,12 @@ class RenameDialog(QDialog):
         opts.addWidget(self.with_audio)
         lay.addLayout(opts)
         self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["", "Nombre actual", "Nombre nuevo", "Origen"])
+        self.table.setHorizontalHeaderLabels(["", "Nombre actual", "Nombre nuevo (doble clic para editar)", "Origen"])
         self.table.verticalHeader().setVisible(False)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+                                   | QAbstractItemView.AnyKeyPressed)
+        self.edited: dict = {}          # ruta original -> nombre escrito a mano
+        self.table.itemChanged.connect(self._edited)
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.ResizeToContents)
         hh.setSectionResizeMode(1, QHeaderView.Stretch)
@@ -602,37 +654,71 @@ class RenameDialog(QDialog):
 
     def _refresh(self, *_):
         self.items = renamer.plan(self.job.run.results, self.pattern.currentData(), self.with_audio.isChecked())
+        self.table.blockSignals(True)
         self.table.setRowCount(len(self.items))
         for i, it in enumerate(self.items):
+            typed = self.edited.get(it.src)
             cb = QTableWidgetItem()
             cb.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
-            # las tomas dudosas vienen destildadas: hay que confirmarlas
-            cb.setCheckState(Qt.Unchecked if it.review else Qt.Checked)
+            # las tomas dudosas y las sin identificar vienen destildadas: hay que confirmarlas
+            cb.setCheckState(Qt.Checked if (typed or (not it.review and not it.manual)) else Qt.Unchecked)
             self.table.setItem(i, 0, cb)
-            self.table.setItem(i, 1, QTableWidgetItem(it.src.name))
-            new = QTableWidgetItem(it.dst.name)
-            if it.review:
+            cur = QTableWidgetItem(it.src.name); cur.setFlags(cur.flags() & ~Qt.ItemIsEditable)
+            self.table.setItem(i, 1, cur)
+            new = QTableWidgetItem(typed or it.dst.name)
+            if it.review or it.manual:
                 new.setForeground(QColor(STATUS_COLOR["revisar"]))
-                new.setToolTip("Lectura dudosa: revisá escena / plano / toma antes de renombrar")
+                new.setToolTip("Sin escena / plano / toma: escribí el nombre a mano" if it.manual
+                               else "Lectura dudosa: revisá antes de renombrar")
             self.table.setItem(i, 2, new)
-            src = it.result.slate.source if it.result.slate else ""
-            self.table.setItem(i, 3, QTableWidgetItem(("audio · " if it.kind == "audio" else "") + src))
+            if it.manual:
+                origin = "sin identificar: escribí el nombre"
+            else:
+                origin = ("audio · " if it.kind == "audio" else "") + (it.result.slate.source if it.result.slate else "")
+            o = QTableWidgetItem(origin); o.setFlags(o.flags() & ~Qt.ItemIsEditable)
+            self.table.setItem(i, 3, o)
+        self.table.blockSignals(False)
         n_rev = sum(it.review for it in self.items)
-        n_vid = sum(it.kind == "video" for it in self.items)
-        txt = f"{n_vid} videos para renombrar."
+        n_man = sum(it.manual for it in self.items)
+        n_vid = sum(it.kind == "video" and not it.manual for it in self.items)
+        txt = f"{n_vid} videos con nombre propuesto."
         if n_rev:
-            txt += (f" {n_rev} archivos con lectura dudosa quedaron destildados (en amarillo): "
-                    "corregí escena / plano / toma en la tabla principal o tildalos si están bien.")
-        if not self.items:
-            txt = "No hay archivos para renombrar (hace falta al menos escena y toma)."
+            txt += f" {n_rev} con lectura dudosa (en amarillo, destildados)."
+        if n_man:
+            txt += f" {n_man} sin escena / plano / toma: doble clic en «Nombre nuevo» para escribirlo."
         self.note.setText(txt)
         self.ok.setEnabled(bool(self.items))
 
+    def _edited(self, cell: QTableWidgetItem):
+        if cell.column() != 2:
+            return
+        it = self.items[cell.row()]
+        text = cell.text().strip()
+        if text and text != it.src.name:
+            self.edited[it.src] = text
+            self.table.item(cell.row(), 0).setCheckState(Qt.Checked)
+
     def _accept(self):
+        seen = set()
         for i, it in enumerate(self.items):
             it.enabled = self.table.item(i, 0).checkState() == Qt.Checked
-        if not any(it.enabled for it in self.items):
-            QMessageBox.information(self, "Nada seleccionado", "Tildá al menos un archivo.")
+            name = self.table.item(i, 2).text().strip()
+            if not it.enabled:
+                continue
+            if not name or re.search(r'[<>:"/\\|?*]', name):
+                QMessageBox.information(self, "Nombre inválido", f"Revisá el nombre de {it.src.name}.\n"
+                                        "No puede estar vacío ni tener los caracteres < > : \" / \\ | ? *")
+                return
+            if not name.lower().endswith(it.src.suffix.lower()):
+                name += it.src.suffix
+            it.dst = it.src.with_name(name)
+            key = str(it.dst).lower()
+            if key in seen or (it.dst.exists() and it.dst != it.src):
+                QMessageBox.information(self, "Nombre repetido", f"Ya hay otro archivo llamado {it.dst.name}.")
+                return
+            seen.add(key)
+        if not any(it.enabled and it.dst != it.src for it in self.items):
+            QMessageBox.information(self, "Nada para renombrar", "Tildá al menos un archivo con un nombre nuevo.")
             return
         self.accept()
 

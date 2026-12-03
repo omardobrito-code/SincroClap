@@ -1,4 +1,4 @@
-# SincroClap 0.3.2
+# SincroClap 0.4
 
 Sincronización masiva de audio y video para DaVinci Resolve, Premiere Pro y Final Cut Pro (Windows y macOS).
 
@@ -45,6 +45,15 @@ Si la claqueta y la voz no coinciden, la toma se marca para revisar. Todo funcio
 - **Ordenar:** no necesita carpeta de audio. Usa el audio propio de cada video y entrega solo la línea de tiempo ordenada por escena / plano / toma.
 - **Sincronizar y ordenar:** hace las dos cosas y entrega las dos líneas de tiempo. Si la carpeta de audio no tiene audios externos (por ejemplo, porque elegiste la misma carpeta que la de video), ordena los videos con su propio audio y te avisa.
 
+## Previsualización
+
+A la derecha de la tabla hay un reproductor. Hacé clic en una fila y el video se carga ahí:
+
+- **⏮ Claqueta:** salta a un segundo antes del golpe para ver la pizarra y escuchar cómo se canta.
+- **◀ 1 fr / 1 fr ▶** (o las flechas del teclado): avanza o retrocede de a un cuadro. **Barra espaciadora:** reproducir / pausar.
+- **Fuente:** cambia entre el video con su audio de cámara, cada pista del grabador y los grabadores adicionales, manteniendo el mismo instante de la toma.
+- **Escena / Plano / Toma:** corregilos mientras mirás y tocá **Guardar** (o Enter). También sirve para completar los clips sin claqueta.
+
 ## Renombrar archivos según la claqueta
 
 Después de analizar, el botón **Renombrar archivos…** cambia el nombre de cada video (y, si querés, de los audios del grabador de esa toma) según escena / plano / toma. Formatos disponibles:
@@ -53,7 +62,7 @@ Después de analizar, el botón **Renombrar archivos…** cambia el nombre de ca
 - `E03_P02_T01.mov`
 - `Esc 3 - Plano 2 - Toma 1.mov`
 
-Antes de tocar nada muestra una vista previa con el nombre actual y el nuevo. Las tomas con lectura dudosa aparecen en amarillo y destildadas. Los audios largos compartidos por varias tomas no se renombran. Si dos archivos quedarían con el mismo nombre, se agrega `_2`, `_3`, etc.
+Antes de tocar nada muestra una vista previa con el nombre actual y el nuevo. Cualquier nombre se puede escribir a mano con doble clic, incluidos los de los videos sin claqueta ni voz legible, que aparecen en la lista con su nombre actual. Las tomas con lectura dudosa aparecen en amarillo y destildadas. Los audios largos compartidos por varias tomas no se renombran. Si dos archivos quedarían con el mismo nombre, se agrega `_2`, `_3`, etc.
 
 Al renombrar, las líneas de tiempo se vuelven a generar con los nombres nuevos, así que conviene hacerlo **antes de importar en el editor**. Se guarda un registro (`deshacer_renombrado_….csv` en la carpeta de resultados) y el botón **Deshacer renombrado** devuelve los nombres originales.
 

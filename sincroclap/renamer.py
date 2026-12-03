@@ -50,6 +50,7 @@ class RenameItem:
     result: SyncResult
     review: bool
     enabled: bool = True
+    manual: bool = False       # sin escena/plano/toma: el nombre se escribe a mano
 
 
 def plan(results: list[SyncResult], pattern: str, include_audio: bool) -> list[RenameItem]:
@@ -71,10 +72,13 @@ def plan(results: list[SyncResult], pattern: str, include_audio: bool) -> list[R
         return cand
 
     for r in results:
-        if r.slate is None or r.video.error:
+        if r.video.error:
             continue
-        b = base_name(r.slate, r.video.path.stem, pattern)
+        b = base_name(r.slate, r.video.path.stem, pattern) if r.slate is not None else None
         if not b:
+            # sin claqueta / voz legible: queda en la lista con su nombre actual para escribirlo a mano
+            items.append(RenameItem(r.video.path, r.video.path, "video", r, False, enabled=False, manual=True))
+            taken.add(r.video.path)
             continue
         review = bool(r.slate.review) or r.slate.confidence < 0.4
         vdst = unique(r.video.path.with_name(b + r.video.path.suffix))
@@ -106,7 +110,7 @@ def apply(items: list[RenameItem], log_dir: Path) -> tuple[list[RenameItem], lis
         w = csv.writer(fh, delimiter=";")
         w.writerow(["nombre_nuevo", "nombre_original"])
         for it in items:
-            if not it.enabled:
+            if not it.enabled or it.dst == it.src:
                 continue
             try:
                 if it.dst.exists():
