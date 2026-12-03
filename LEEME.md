@@ -1,4 +1,4 @@
-# SincroClap 0.8.3
+# SincroClap 0.8.4
 
 Sincronización masiva de audio y video para DaVinci Resolve, Premiere Pro y Final Cut Pro (Windows y macOS).
 
@@ -74,6 +74,7 @@ Si la claqueta y la voz no coinciden, la toma se marca para revisar. Todo funcio
 A la derecha de la tabla hay un reproductor. Hacé clic en una fila y el video se carga ahí:
 
 - **⏮ Claqueta:** salta a 2 segundos antes del golpe, con la pizarra a la vista, para leerla y escuchar cómo se canta. Funciona aunque no hayas sincronizado: al abrir el video, la claqueta se busca sola.
+- **Volumen:** botón 🔊 para silenciar (tecla **M**) y deslizador; el nivel se recuerda. En pantalla completa, ↑ ↓ suben y bajan el volumen.
 - **⛶ Pantalla completa:** botón, tecla **F** o doble clic en el video. Adentro: espacio para reproducir / pausar, flechas para ir cuadro a cuadro, **C** para ir a la claqueta, y **Esc** o doble clic para salir. Respeta el LUT elegido.
 - **◀ 1 fr / 1 fr ▶** (o las flechas del teclado): avanza o retrocede de a un cuadro. **Barra espaciadora:** reproducir / pausar.
 - **Línea de tiempo con cursor:** debajo del video hay una franja con la forma de onda del audio de cámara y el cursor de reproducción (y la claqueta marcada, si se detectó). Clic o arrastrá para ir a ese punto. Al reproducir un audio, se ve su forma de onda completa con el cursor.

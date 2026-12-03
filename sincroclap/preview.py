@@ -136,6 +136,19 @@ class Preview(QFrame):
             ctl.addWidget(b)
         ctl.addStretch(1)
         ctl.addWidget(self.time)
+        # Volumen (se recuerda entre sesiones)
+        from PySide6.QtCore import QSettings
+        self._prefs = QSettings("SincroClap", "SincroClap")
+        self.b_mute = QPushButton("🔊"); self.b_mute.setFixedWidth(40); self.b_mute.setCheckable(True)
+        self.b_mute.setToolTip("Silenciar (M)")
+        self.b_mute.toggled.connect(self._mute)
+        self.vol = QSlider(Qt.Horizontal); self.vol.setRange(0, 100); self.vol.setFixedWidth(90)
+        self.vol.setToolTip("Volumen (↑ ↓ en pantalla completa)")
+        self.vol.valueChanged.connect(self._volume)
+        self.vol.setValue(int(self._prefs.value("volumen", 80)))
+        self._volume(self.vol.value())
+        ctl.addWidget(self.b_mute)
+        ctl.addWidget(self.vol)
         self.b_full = QPushButton("⛶"); self.b_full.setToolTip("Pantalla completa (F o doble clic en el video)")
         self.b_full.setFixedWidth(40)
         self.b_full.clicked.connect(self.enter_fullscreen)
@@ -177,6 +190,7 @@ class Preview(QFrame):
 
         QShortcut(QKeySequence(Qt.Key_Space), self, activated=self.toggle, context=Qt.WidgetWithChildrenShortcut)
         QShortcut(QKeySequence(Qt.Key_F), self, activated=self.enter_fullscreen, context=Qt.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence(Qt.Key_M), self, activated=self.toggle_mute, context=Qt.WidgetWithChildrenShortcut)
         self.video.double_clicked.connect(self.enter_fullscreen)
         self.full: Optional[FullscreenMonitor] = None
         for key, k in (("buena", Qt.Key_B), ("revisar", Qt.Key_R), ("no", Qt.Key_N)):
@@ -362,6 +376,30 @@ class Preview(QFrame):
         s = int(t)
         return f"{s // 3600:02d}:{s // 60 % 60:02d}:{s % 60:02d}:{f:02d}"
 
+    # ------------------------------------------------------------------ volumen
+    def _volume(self, v: int):
+        self.audio.setVolume(v / 100)
+        self._prefs.setValue("volumen", v)
+        if v > 0 and self.b_mute.isChecked():
+            self.b_mute.setChecked(False)
+        self._mute_icon()
+        self._update_full_bar() if hasattr(self, "full") else None
+
+    def _mute(self, on: bool):
+        self.audio.setMuted(on)
+        self._mute_icon()
+        self._update_full_bar() if hasattr(self, "full") else None
+
+    def _mute_icon(self):
+        v = self.vol.value()
+        self.b_mute.setText("🔇" if (self.b_mute.isChecked() or v == 0) else ("🔉" if v < 50 else "🔊"))
+
+    def change_volume(self, delta: int):
+        self.vol.setValue(max(0, min(100, self.vol.value() + delta)))
+
+    def toggle_mute(self):
+        self.b_mute.setChecked(not self.b_mute.isChecked())
+
     # ------------------------------------------------------------------ pantalla completa / LUT
     def _lut_changed(self, table, _name):
         self.video.set_lut(table)
@@ -399,8 +437,9 @@ class Preview(QFrame):
 
     def _update_full_bar(self):
         if self.full is not None and self.result is not None:
+            vol = "silencio" if self.b_mute.isChecked() else f"{self.vol.value()} %"
             self.full.update_bar(self.time.text(), self.title.text(), self.lut.currentText(),
-                                 self.player.playbackState() == QMediaPlayer.PlayingState)
+                                 self.player.playbackState() == QMediaPlayer.PlayingState, vol)
 
     def _pos(self, ms: int):
         self.wave.set_position(ms)

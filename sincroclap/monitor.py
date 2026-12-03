@@ -103,10 +103,10 @@ class FullscreenMonitor(QWidget):
         lay.addWidget(self.bar)
         self.setCursor(Qt.ArrowCursor)
 
-    def update_bar(self, timecode: str, name: str, lut: str, playing: bool):
+    def update_bar(self, timecode: str, name: str, lut: str, playing: bool, volume: str = ""):
         state = "⏸" if playing else "▶"
-        self.bar.setText(f"{state}  {timecode}   ·   {name}   ·   LUT: {lut}      "
-                         "Espacio ▶/⏸  ·  ← → cuadro  ·  C claqueta  ·  Esc salir")
+        self.bar.setText(f"{state}  {timecode}   ·   {name}   ·   LUT: {lut}   ·   Vol: {volume}      "
+                         "Espacio ▶/⏸  ·  ← → cuadro  ·  ↑ ↓ volumen  ·  M silencio  ·  C claqueta  ·  Esc salir")
 
     def keyPressEvent(self, e):
         k = e.key()
@@ -120,6 +120,12 @@ class FullscreenMonitor(QWidget):
             self.preview.step(1)
         elif k == Qt.Key_C:
             self.preview.go_clap()
+        elif k == Qt.Key_Up:
+            self.preview.change_volume(10)
+        elif k == Qt.Key_Down:
+            self.preview.change_volume(-10)
+        elif k == Qt.Key_M:
+            self.preview.toggle_mute()
         else:
             super().keyPressEvent(e)
 
