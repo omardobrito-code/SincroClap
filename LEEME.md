@@ -1,4 +1,4 @@
-# SincroClap 0.3
+# SincroClap 0.3.1
 
 Sincronización masiva de audio y video para DaVinci Resolve, Premiere Pro y Final Cut Pro (Windows y macOS).
 
@@ -39,7 +39,11 @@ Si la claqueta y la voz no coinciden, la toma se marca para revisar. Todo funcio
 
 **Corregir a mano:** en la tabla de resultados, las columnas Escena, Plano y Toma se editan con doble clic. Después tocá **Volver a exportar** y se regeneran las líneas de tiempo y el informe.
 
-**Sin sincronizar:** el modo *Solo ordenar por escena / plano / toma* trabaja solo con la carpeta de video (clips que ya tienen su audio) y entrega únicamente la línea de tiempo ordenada.
+**Tres botones:**
+
+- **Sincronizar:** sincroniza los audios del grabador con cada video. Entrega la línea de tiempo en el orden en que se grabó.
+- **Ordenar:** no necesita carpeta de audio. Usa el audio propio de cada video y entrega solo la línea de tiempo ordenada por escena / plano / toma.
+- **Sincronizar y ordenar:** hace las dos cosas y entrega las dos líneas de tiempo. Si la carpeta de audio no tiene audios externos (por ejemplo, porque elegiste la misma carpeta que la de video), ordena los videos con su propio audio y te avisa.
 
 ## Instalación
 
@@ -60,9 +64,9 @@ Los ejecutables se compilan solos en GitHub cada vez que se sube un cambio al re
 
 ## Uso
 
-1. Arrastrá la carpeta de **video** y la de **audio** a sus recuadros (se buscan archivos también en subcarpetas).
+1. Arrastrá la carpeta de **video** y, si vas a sincronizar, la de **audio** a sus recuadros (se buscan archivos también en subcarpetas).
 2. Elegí el modo y, si querés, el nombre de la línea de tiempo y la carpeta de salida.
-3. **Sincronizar.**
+3. Tocá **Sincronizar**, **Ordenar** o **Sincronizar y ordenar**.
 4. Importá la línea de tiempo:
    - **DaVinci Resolve:** Archivo → Importar → Línea de tiempo… y elegí el `.fcpxml`. Dejá tildado *importar los clips al Media Pool*. Después, con la línea de tiempo abierta: **Workspace → Scripts → SincroClap - Vincular audios** (ver abajo).
    - **Final Cut Pro:** Archivo → Importar → XML… y elegí el `.fcpxml`.

@@ -22,7 +22,6 @@ from .slate import SlateInfo
 from .report import METHOD_LABEL, STATUS_LABEL
 
 MODES = [("auto", "Automático: forma de onda y, si falla, claqueta"),
-         ("order", "Solo ordenar por escena / plano / toma (videos con audio propio, sin sincronizar)"),
          ("waveform", "Solo forma de onda (videos con audio)"),
          ("clap", "Solo claqueta")]
 
@@ -42,7 +41,10 @@ QPushButton:hover { background: #35363b; }
 QPushButton:disabled { color: #6b6a66; }
 QPushButton#primary { background: #f2b544; color: #17181a; border: none; font-size: 15px; font-weight: 700; padding: 10px 28px; }
 QPushButton#primary:hover { background: #f6c566; }
-QPushButton#primary[running="true"] { background: #b3261e; color: white; }
+QPushButton#primary[running="true"], QPushButton#action[running="true"] { background: #b3261e; color: white; border: none; }
+QPushButton#action { background: #2c2d31; color: #f2b544; border: 1px solid #f2b544; font-size: 15px; font-weight: 700; padding: 9px 22px; }
+QPushButton#action:hover { background: #35363b; }
+QPushButton#action:disabled, QPushButton#primary:disabled { background: #2a2a2c; color: #6b6a66; border: 1px solid #3a3b3f; }
 QComboBox, QLineEdit, QDoubleSpinBox { background: #222326; color: #e9e7e2; border: 1px solid #3a3b3f; border-radius: 6px; padding: 5px 8px; font-size: 13px; }
 QComboBox QAbstractItemView { background: #222326; color: #e9e7e2; selection-background-color: #3a3b3f; }
 QCheckBox { color: #e9e7e2; font-size: 13px; }
@@ -172,7 +174,7 @@ class MainWindow(QMainWindow):
         lay.addLayout(zones)
 
         grid = QGridLayout(); grid.setHorizontalSpacing(12); grid.setVerticalSpacing(8)
-        grid.addWidget(QLabel("Modo"), 0, 0)
+        grid.addWidget(QLabel("Sincronización"), 0, 0)
         self.mode = QComboBox()
         for key, label in MODES:
             self.mode.addItem(label, key)
@@ -216,22 +218,32 @@ class MainWindow(QMainWindow):
         mt_row.addStretch(1)
         grid.addLayout(mt_row, 5, 1, 1, 3)
 
-        grid.addWidget(QLabel("Escenas"), 6, 0)
-        self.by_scene = QCheckBox("Crear también una línea de tiempo ordenada por escena / plano / toma "
-                                  "(lee la claqueta y, si no se ve, la voz que la canta)")
-        self.by_scene.setChecked(True)
-        grid.addWidget(self.by_scene, 6, 1, 1, 3)
         grid.setColumnStretch(1, 1)
         lay.addLayout(grid)
 
-        row = QHBoxLayout()
-        self.go = QPushButton("Sincronizar"); self.go.setObjectName("primary")
-        self.go.clicked.connect(self.start_or_cancel)
+        row = QHBoxLayout(); row.setSpacing(10)
+        self.actions = {
+            "sync": QPushButton("Sincronizar"),
+            "order": QPushButton("Ordenar"),
+            "both": QPushButton("Sincronizar y ordenar"),
+        }
+        self.actions["sync"].setToolTip("Sincroniza los audios del grabador con cada video.\n"
+                                        "Línea de tiempo en el orden en que se grabó.")
+        self.actions["order"].setToolTip("Ordena los videos por escena / plano / toma (claqueta, o la voz que la canta).\n"
+                                         "No necesita carpeta de audio: usa el audio propio de cada video.")
+        self.actions["both"].setToolTip("Sincroniza y además crea una segunda línea de tiempo\n"
+                                        "ordenada por escena / plano / toma.")
+        self.ACTION_LABEL = {k: b.text() for k, b in self.actions.items()}
+        for key, b in self.actions.items():
+            b.setObjectName("primary" if key == "both" else "action")
+            b.clicked.connect(lambda _=False, k=key: self.start_or_cancel(k))
+            row.addWidget(b)
+        self.running_action: str | None = None
         self.prog = QProgressBar(); self.prog.setRange(0, 1000); self.prog.setValue(0)
         self.prog.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        row.addWidget(self.go); row.addSpacing(10); row.addWidget(self.prog, 1)
+        row.addSpacing(6); row.addWidget(self.prog, 1)
         lay.addLayout(row)
-        self.status = QLabel("Elegí las dos carpetas para empezar."); self.status.setObjectName("hint")
+        self.status = QLabel(""); self.status.setObjectName("hint")
         lay.addWidget(self.status)
 
         self.table = QTableWidget(0, 10)
@@ -277,28 +289,20 @@ class MainWindow(QMainWindow):
             cb.setChecked(str(self.settings.value(k, "true")).lower() == "true")
         self.vzone.changed.connect(self._ready)
         self.azone.changed.connect(self._ready)
-        self.mode.currentIndexChanged.connect(self._mode_changed)
-        self._mode_changed()
+        self._ready()
 
     def _checks(self):
         return (("f_fcp", self.f_fcp), ("f_ppro", self.f_ppro), ("mt_group", self.mt_group),
-                ("mt_extra", self.mt_extra), ("by_scene", self.by_scene))
-
-    def _order_only(self) -> bool:
-        return self.mode.currentData() == "order"
-
-    def _mode_changed(self, *_):
-        o = self._order_only()
-        for w in (self.azone, self.inc, self.mt_group, self.mt_extra, self.by_scene):
-            w.setEnabled(not o)
-        self.go.setText("Ordenar" if o else "Sincronizar")
-        self._ready()
+                ("mt_extra", self.mt_extra))
 
     def _ready(self, *_):
-        if self.vzone.path and (self.azone.path or self._order_only()):
-            self.status.setText("Listo para ordenar." if self._order_only() else "Listo para sincronizar.")
+        if not self.vzone.path:
+            self.status.setText("Elegí la carpeta de video. Para sincronizar, también la de audio; "
+                                "para solo ordenar, alcanza con la de video.")
+        elif not self.azone.path:
+            self.status.setText("Listo para ordenar. Para sincronizar, elegí también la carpeta de audio.")
         else:
-            self.status.setText("Elegí la carpeta de video." if self._order_only() else "Elegí las dos carpetas para empezar.")
+            self.status.setText("Listo.")
 
     def install_resolve_script(self):
         try:
@@ -325,29 +329,39 @@ class MainWindow(QMainWindow):
         if p:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
 
-    def _set_running(self, on: bool):
-        self.go.setText("Cancelar" if on else ("Ordenar" if self._order_only() else "Sincronizar"))
-        self.go.setProperty("running", on)
-        self.go.style().unpolish(self.go); self.go.style().polish(self.go)
-        for w in (self.vzone, self.mode, self.name, self.out, self.secs, self.f_fcp, self.f_ppro):
+    def _set_running(self, on: bool, action: str | None = None):
+        self.running_action = action if on else None
+        for key, b in self.actions.items():
+            active = on and key == action
+            b.setText("Cancelar" if active else self.ACTION_LABEL[key])
+            b.setProperty("running", active)
+            b.setEnabled(not on or active)
+            b.style().unpolish(b); b.style().polish(b)
+        for w in (self.vzone, self.azone, self.mode, self.name, self.out, self.secs, self.f_fcp, self.f_ppro,
+                  self.inc, self.mt_group, self.mt_extra):
             w.setEnabled(not on)
-        for w in (self.azone, self.inc, self.mt_group, self.mt_extra, self.by_scene):
-            w.setEnabled(not on and not self._order_only())
 
-    def start_or_cancel(self):
+    def start_or_cancel(self, action: str = "both"):
         if self.worker and self.worker.isRunning():
             self.worker.cancel()
             self.status.setText("Cancelando…")
             return
         v, a = self.vzone.path, self.azone.path
-        order_only = self._order_only()
-        if not v or (not a and not order_only):
-            QMessageBox.information(self, "Faltan carpetas",
-                                    "Elegí la carpeta de video." if order_only else "Elegí la carpeta de video y la de audio.")
+        order_only = action == "order"
+        if not v:
+            QMessageBox.information(self, "Falta la carpeta de video", "Elegí la carpeta con los videos.")
             return
-        if not Path(v).is_dir() or (not order_only and not Path(a).is_dir()):
-            QMessageBox.warning(self, "Carpeta inválida", "Alguna de las carpetas no existe.")
+        if not Path(v).is_dir():
+            QMessageBox.warning(self, "Carpeta inválida", "La carpeta de video no existe.")
             return
+        if not order_only and (not a or not Path(a).is_dir()):
+            if action == "sync":
+                QMessageBox.information(
+                    self, "Falta la carpeta de audio",
+                    "Para sincronizar elegí la carpeta con los audios del grabador.\n\n"
+                    "Si los videos ya tienen su propio audio, usá «Ordenar».")
+                return
+            a = None   # "Sincronizar y ordenar" sin audios externos: se ordena con el audio propio
         if order_only:
             a = None
         self.settings.setValue("video", v)
@@ -360,18 +374,18 @@ class MainWindow(QMainWindow):
         if not formats:
             QMessageBox.information(self, "Sin formato", "Elegí al menos un formato de exportación.")
             return
-        s = Settings(mode=self.mode.currentData(), clap_search_seconds=self.secs.value(),
+        s = Settings(mode="order" if order_only else self.mode.currentData(), clap_search_seconds=self.secs.value(),
                      group_tracks=self.mt_group.isChecked(), extra_recorders=self.mt_extra.isChecked())
         out = self.out.text().strip() or str(default_out_dir(Path(v)))
         self.table.setRowCount(0)
         self.summary.setText("")
         self.open_report.setEnabled(False); self.open_folder.setEnabled(False); self.reexport.setEnabled(False)
         self.worker = Worker(v, a, out, s, self.name.text().strip() or None, self.inc.isChecked(), formats,
-                             self.by_scene.isChecked())
+                             action != "sync")
         self.worker.progress.connect(self.on_progress)
         self.worker.done.connect(self.on_done)
         self.worker.failed.connect(self.on_failed)
-        self._set_running(True)
+        self._set_running(True, action)
         self.worker.start()
 
     def on_progress(self, frac: float, msg: str):
@@ -429,7 +443,7 @@ class MainWindow(QMainWindow):
             if sl is not None:
                 src = sl.source + (" · revisar" if sl.review else "")
             vals = [STATUS_LABEL[r.status], r.video.name, aname, METHOD_LABEL.get(r.method, r.method), off,
-                    f"{int(round(r.confidence * 100))} %",
+                    "—" if r.method in ("sin-sincro", "none", "error") else f"{int(round(r.confidence * 100))} %",
                     (sl.scene or "") if sl else "", (sl.shot or "") if sl else "", (sl.take or "") if sl else "", src]
             for j, val in enumerate(vals):
                 it = QTableWidgetItem(val)

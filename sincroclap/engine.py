@@ -144,8 +144,17 @@ class Engine:
         afiles = [a for a in afiles if a not in set(vfiles)]
         if not vfiles:
             raise ValueError("No se encontraron videos en la carpeta indicada.")
+        fallback_note = None
         if not afiles and not order_only:
-            raise ValueError("No se encontraron archivos de audio en la carpeta indicada.")
+            if self.s.read_slate:
+                # "Sincronizar y ordenar" sin audios externos: los videos ya traen su audio, se ordenan igual
+                order_only = True
+                self.s.mode = "order"
+                fallback_note = ("No se encontraron audios externos en la carpeta de audio: los videos se ordenaron "
+                                 "por escena / plano / toma con su propio audio, sin sincronizar.")
+            else:
+                raise ValueError("No se encontraron archivos de audio externos (WAV, etc.) en la carpeta de audio.\n\n"
+                                 "Si los videos ya tienen su propio audio, usá «Ordenar».")
 
         total = len(vfiles) + len(afiles)
         videos: list[MediaInfo] = []
@@ -170,7 +179,7 @@ class Engine:
 
         clock_offsets: list[float] = []
         pending = [r for r in results if r.video.error is None]
-        warnings: list[str] = []
+        warnings: list[str] = [fallback_note] if fallback_note else []
 
         if order_only:
             for r in pending:

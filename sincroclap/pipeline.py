@@ -103,9 +103,9 @@ def run_job(video_dir: Path, audio_dir: Optional[Path], out_dir: Optional[Path] 
     settings = settings or Settings()
     settings.read_slate = settings.read_slate and (by_scene or settings.mode == "order")
     out_dir = Path(out_dir) if out_dir else default_out_dir(video_dir)
-    name = timeline_name or (f"Orden {video_dir.name}" if settings.mode == "order" else f"Sincro {video_dir.name}")
-
     run = Engine(settings, progress, cancel).run(video_dir, audio_dir)
+    # (el motor puede pasar a "solo ordenar" si no encontró audios externos)
+    name = timeline_name or (f"Orden {video_dir.name}" if settings.mode == "order" else f"Sincro {video_dir.name}")
     job = JobOutput(run=run, out_dir=out_dir, video_dir=video_dir, audio_dir=audio_dir, settings=settings,
                     options=ExportOptions(name, include_unsynced, formats, by_scene))
     return export(job)
