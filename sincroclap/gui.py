@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon
-from PySide6.QtWidgets import (
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, 
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame,
     QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
     QProgressBar, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
@@ -19,6 +19,7 @@ from .engine import Settings
 from . import resolve_script
 from .pipeline import JobOutput, default_out_dir, export, run_job
 from .slate import SlateInfo
+from . import renamer
 from .report import METHOD_LABEL, STATUS_LABEL
 
 MODES = [("auto", "Automático: forma de onda y, si falla, claqueta"),
@@ -26,7 +27,9 @@ MODES = [("auto", "Automático: forma de onda y, si falla, claqueta"),
          ("clap", "Solo claqueta")]
 
 STYLE = """
-QMainWindow, QWidget#root { background: #17181a; }
+QMainWindow, QWidget#root, QDialog, QMessageBox { background: #1f2023; }
+QMessageBox QLabel, QDialog QLabel { color: #e9e7e2; }
+QToolTip { background: #2c2d31; color: #e9e7e2; border: 1px solid #4a4b50; padding: 4px; }
 QLabel { color: #e9e7e2; font-size: 13px; }
 QLabel#title { font-size: 22px; font-weight: 700; }
 QLabel#subtitle { color: #9c9a94; }
@@ -266,6 +269,13 @@ class MainWindow(QMainWindow):
         self.reexport = QPushButton("Volver a exportar"); self.reexport.setEnabled(False)
         self.reexport.setToolTip("Corregí Escena / Plano / Toma en la tabla (doble clic) y volvé a generar las líneas de tiempo")
         self.reexport.clicked.connect(self.do_reexport)
+        self.rename_btn = QPushButton("Renombrar archivos…"); self.rename_btn.setEnabled(False)
+        self.rename_btn.setToolTip("Cambia el nombre de los videos (y sus audios) según escena / plano / toma.\n"
+                                   "Muestra una vista previa antes y se puede deshacer.")
+        self.rename_btn.clicked.connect(self.do_rename)
+        self.undo_btn = QPushButton("Deshacer renombrado"); self.undo_btn.setVisible(False)
+        self.undo_btn.clicked.connect(self.do_undo)
+        self.last_rename_log = None
         self.open_report = QPushButton("Abrir informe"); self.open_report.setEnabled(False)
         self.open_folder = QPushButton("Abrir carpeta de salida"); self.open_folder.setEnabled(False)
         self.resolve_btn = QPushButton("Instalar script en Resolve")
@@ -276,7 +286,8 @@ class MainWindow(QMainWindow):
             self.resolve_btn.setText("Script de Resolve instalado ✓")
         self.open_report.clicked.connect(lambda: self._open(self.job.report if self.job else None))
         self.open_folder.clicked.connect(lambda: self._open(self.job.out_dir if self.job else None))
-        end.addWidget(self.summary, 1); end.addWidget(self.reexport); end.addWidget(self.resolve_btn)
+        end.addWidget(self.summary, 1); end.addWidget(self.reexport); end.addWidget(self.rename_btn)
+        end.addWidget(self.undo_btn); end.addWidget(self.resolve_btn)
         end.addWidget(self.open_report); end.addWidget(self.open_folder)
         lay.addLayout(end)
 
@@ -380,6 +391,7 @@ class MainWindow(QMainWindow):
         self.table.setRowCount(0)
         self.summary.setText("")
         self.open_report.setEnabled(False); self.open_folder.setEnabled(False); self.reexport.setEnabled(False)
+        self.rename_btn.setEnabled(False); self.undo_btn.setVisible(False)
         self.worker = Worker(v, a, out, s, self.name.text().strip() or None, self.inc.isChecked(), formats,
                              action != "sync")
         self.worker.progress.connect(self.on_progress)
@@ -416,6 +428,7 @@ class MainWindow(QMainWindow):
         self._status_done(job)
         self.open_report.setEnabled(True); self.open_folder.setEnabled(True)
         self.reexport.setEnabled(job.settings.read_slate or job.settings.mode == "order")
+        self.rename_btn.setEnabled(any(r.slate is not None and r.slate.scene and r.slate.take for r in res))
         if job.run.warnings:
             QMessageBox.warning(self, "Aviso", "\n".join(job.run.warnings))
 
@@ -486,6 +499,48 @@ class MainWindow(QMainWindow):
         self.table.blockSignals(False)
         self.reexport.setText("Volver a exportar ●")
 
+    def do_rename(self):
+        if not self.job:
+            return
+        dlg = RenameDialog(self, self.job)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        items = dlg.items
+        done, errors, log = renamer.apply(items, self.job.out_dir)
+        try:
+            export(self.job)        # las líneas de tiempo apuntan ahora a los nombres nuevos
+        except Exception as e:
+            errors.append((None, f"No se pudieron regenerar las líneas de tiempo: {e}"))
+        self._fill_table(self.job)
+        self._status_done(self.job)
+        if done:
+            self.last_rename_log = log
+            self.undo_btn.setVisible(True)
+        msg = f"Se renombraron {len(done)} archivos. Las líneas de tiempo se regeneraron con los nombres nuevos."
+        if errors:
+            msg += "\n\nNo se pudieron renombrar:\n" + "\n".join(
+                f"• {it.src.name if it else ''} {e}" for it, e in errors[:12])
+            QMessageBox.warning(self, "Renombrado", msg)
+        else:
+            QMessageBox.information(self, "Renombrado", msg)
+
+    def do_undo(self):
+        if not (self.job and self.last_rename_log):
+            return
+        ok, errs = renamer.undo(self.last_rename_log, self.job.run.results)
+        try:
+            export(self.job)
+        except Exception:
+            pass
+        self._fill_table(self.job)
+        self._status_done(self.job)
+        self.undo_btn.setVisible(False)
+        self.last_rename_log = None
+        text = f"Se restauraron {ok} nombres originales."
+        if errs:
+            text += "\n\n" + "\n".join(errs[:12])
+        QMessageBox.information(self, "Deshacer renombrado", text)
+
     def do_reexport(self):
         if not self.job:
             return
@@ -496,6 +551,90 @@ class MainWindow(QMainWindow):
             return
         self.reexport.setText("Volver a exportar")
         self._status_done(self.job)
+
+
+class RenameDialog(QDialog):
+    """Vista previa del renombrado: nombre actual → nombre nuevo, con casillas para elegir."""
+
+    def __init__(self, parent, job: JobOutput):
+        super().__init__(parent)
+        self.job = job
+        self.setWindowTitle("Renombrar archivos según la claqueta")
+        self.resize(900, 560)
+        lay = QVBoxLayout(self)
+        intro = QLabel("Los archivos se renombran en su carpeta. Se guarda un registro para deshacer el cambio, "
+                       "y las líneas de tiempo se vuelven a generar con los nombres nuevos. "
+                       "Hacelo antes de importar en el editor.")
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+        opts = QHBoxLayout()
+        opts.addWidget(QLabel("Formato"))
+        self.pattern = QComboBox()
+        for k, label in renamer.PATTERNS.items():
+            self.pattern.addItem(label, k)
+        opts.addWidget(self.pattern, 1)
+        self.with_audio = QCheckBox("Renombrar también los audios del grabador de cada toma")
+        self.with_audio.setChecked(True)
+        opts.addWidget(self.with_audio)
+        lay.addLayout(opts)
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["", "Nombre actual", "Nombre nuevo", "Origen"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        hh = self.table.horizontalHeader()
+        hh.setSectionResizeMode(QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(1, QHeaderView.Stretch)
+        hh.setSectionResizeMode(2, QHeaderView.Stretch)
+        lay.addWidget(self.table, 1)
+        self.note = QLabel(""); self.note.setObjectName("hint"); self.note.setWordWrap(True)
+        lay.addWidget(self.note)
+        bb = QDialogButtonBox()
+        self.ok = bb.addButton("Renombrar", QDialogButtonBox.AcceptRole)
+        self.ok.setObjectName("primary")
+        bb.addButton("Cancelar", QDialogButtonBox.RejectRole)
+        bb.accepted.connect(self._accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.items: list = []
+        self.pattern.currentIndexChanged.connect(self._refresh)
+        self.with_audio.toggled.connect(self._refresh)
+        self._refresh()
+
+    def _refresh(self, *_):
+        self.items = renamer.plan(self.job.run.results, self.pattern.currentData(), self.with_audio.isChecked())
+        self.table.setRowCount(len(self.items))
+        for i, it in enumerate(self.items):
+            cb = QTableWidgetItem()
+            cb.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+            # las tomas dudosas vienen destildadas: hay que confirmarlas
+            cb.setCheckState(Qt.Unchecked if it.review else Qt.Checked)
+            self.table.setItem(i, 0, cb)
+            self.table.setItem(i, 1, QTableWidgetItem(it.src.name))
+            new = QTableWidgetItem(it.dst.name)
+            if it.review:
+                new.setForeground(QColor(STATUS_COLOR["revisar"]))
+                new.setToolTip("Lectura dudosa: revisá escena / plano / toma antes de renombrar")
+            self.table.setItem(i, 2, new)
+            src = it.result.slate.source if it.result.slate else ""
+            self.table.setItem(i, 3, QTableWidgetItem(("audio · " if it.kind == "audio" else "") + src))
+        n_rev = sum(it.review for it in self.items)
+        n_vid = sum(it.kind == "video" for it in self.items)
+        txt = f"{n_vid} videos para renombrar."
+        if n_rev:
+            txt += (f" {n_rev} archivos con lectura dudosa quedaron destildados (en amarillo): "
+                    "corregí escena / plano / toma en la tabla principal o tildalos si están bien.")
+        if not self.items:
+            txt = "No hay archivos para renombrar (hace falta al menos escena y toma)."
+        self.note.setText(txt)
+        self.ok.setEnabled(bool(self.items))
+
+    def _accept(self):
+        for i, it in enumerate(self.items):
+            it.enabled = self.table.item(i, 0).checkState() == Qt.Checked
+        if not any(it.enabled for it in self.items):
+            QMessageBox.information(self, "Nada seleccionado", "Tildá al menos un archivo.")
+            return
+        self.accept()
 
 
 def main() -> int:

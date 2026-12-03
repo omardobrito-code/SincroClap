@@ -1,4 +1,4 @@
-# SincroClap 0.3.1
+# SincroClap 0.3.2
 
 Sincronización masiva de audio y video para DaVinci Resolve, Premiere Pro y Final Cut Pro (Windows y macOS).
 
@@ -44,6 +44,18 @@ Si la claqueta y la voz no coinciden, la toma se marca para revisar. Todo funcio
 - **Sincronizar:** sincroniza los audios del grabador con cada video. Entrega la línea de tiempo en el orden en que se grabó.
 - **Ordenar:** no necesita carpeta de audio. Usa el audio propio de cada video y entrega solo la línea de tiempo ordenada por escena / plano / toma.
 - **Sincronizar y ordenar:** hace las dos cosas y entrega las dos líneas de tiempo. Si la carpeta de audio no tiene audios externos (por ejemplo, porque elegiste la misma carpeta que la de video), ordena los videos con su propio audio y te avisa.
+
+## Renombrar archivos según la claqueta
+
+Después de analizar, el botón **Renombrar archivos…** cambia el nombre de cada video (y, si querés, de los audios del grabador de esa toma) según escena / plano / toma. Formatos disponibles:
+
+- `E03_P02_T01_A001.mov`: escena, plano, toma + nombre original (recomendado: no se pierde el nombre de cámara)
+- `E03_P02_T01.mov`
+- `Esc 3 - Plano 2 - Toma 1.mov`
+
+Antes de tocar nada muestra una vista previa con el nombre actual y el nuevo. Las tomas con lectura dudosa aparecen en amarillo y destildadas. Los audios largos compartidos por varias tomas no se renombran. Si dos archivos quedarían con el mismo nombre, se agrega `_2`, `_3`, etc.
+
+Al renombrar, las líneas de tiempo se vuelven a generar con los nombres nuevos, así que conviene hacerlo **antes de importar en el editor**. Se guarda un registro (`deshacer_renombrado_….csv` en la carpeta de resultados) y el botón **Deshacer renombrado** devuelve los nombres originales.
 
 ## Instalación
 
