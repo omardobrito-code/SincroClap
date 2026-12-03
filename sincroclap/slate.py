@@ -49,9 +49,11 @@ class SlateInfo:
 
     def sort_key(self):
         def nat(v):
+            # números y letras nunca se comparan entre sí: cada parte va como (tipo, valor)
             if not v:
                 return (1, ())
-            return (0, tuple(int(t) if t.isdigit() else t for t in re.findall(r"\d+|[A-Z]+", v.upper())))
+            return (0, tuple((0, int(t), "") if t.isdigit() else (1, 0, t)
+                             for t in re.findall(r"\d+|[A-Z]+", v.upper())))
         return (self.empty, nat(self.scene), nat(self.shot), nat(self.take))
 
 

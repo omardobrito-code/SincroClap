@@ -100,6 +100,19 @@ def plan(results: list[SyncResult], pattern: str, include_audio: bool) -> list[R
     return items
 
 
+def _repoint(r, old: Path, new: Path) -> None:
+    """Actualiza la ruta en la fila (video, audio suelto o pistas del grabador sincronizado)."""
+    if hasattr(r, "video") and r.video.path == old:
+        r.video.path = new
+    if hasattr(r, "info") and r.info.path == old:
+        r.info.path = new
+    grp = getattr(r, "audio", None)
+    if grp is not None:
+        for m in grp.members:
+            if m.path == old:
+                m.path = new
+
+
 def apply(items: list[RenameItem], log_dir: Path) -> tuple[list[RenameItem], list[tuple[RenameItem, str]], Path]:
     """Renombra los seleccionados. Devuelve (hechos, errores, registro para deshacer)."""
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -123,13 +136,7 @@ def apply(items: list[RenameItem], log_dir: Path) -> tuple[list[RenameItem], lis
                 errors.append((it, str(e)))
     # Actualizar las rutas en el análisis para volver a exportar las líneas de tiempo
     for it in done:
-        r = it.result
-        if it.kind == "video" and r.video.path == it.src:
-            r.video.path = it.dst
-        elif r.audio is not None:
-            for m in r.audio.members:
-                if m.path == it.src:
-                    m.path = it.dst
+        _repoint(it.result, it.src, it.dst)
     return done, errors, log
 
 
@@ -152,10 +159,6 @@ def undo(log: Path, results: Optional[list[SyncResult]] = None) -> tuple[int, li
             errs.append(f"{new.name}: {e}")
     if results:
         for res in results:
-            if res.video.path in back:
-                res.video.path = back[res.video.path]
-            if res.audio is not None:
-                for m in res.audio.members:
-                    if m.path in back:
-                        m.path = back[m.path]
+            for new, old in back.items():
+                _repoint(res, new, old)
     return ok, errs

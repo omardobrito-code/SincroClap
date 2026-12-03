@@ -7,7 +7,7 @@ import sys
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QSettings, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QSplitter, 
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame,
@@ -22,6 +22,10 @@ from .pipeline import JobOutput, default_out_dir, export, run_job
 from .slate import SlateInfo
 from . import renamer
 from .preview import Preview
+from . import catalog
+from .catalog import AudioRow
+from .engine import SyncResult
+from .media import probe, scan_folder
 from .report import METHOD_LABEL, STATUS_LABEL
 
 MODES = [("auto", "Automático: forma de onda y, si falla, claqueta"),
@@ -71,6 +75,23 @@ QTableWidget::item:selected { background: #2f3035; }
 """
 
 STATUS_COLOR = {"ok": "#6fd39f", "revisar": "#f0c065", "fallo": "#f2a49d"}
+
+COLS = ["Tipo", "Archivo", "Valoración", "Escena", "Plano", "Toma", "Fuente", "Estado", "Audio sincronizado",
+        "Método", "Desfase", "Confianza", "Duración"]
+(C_TYPE, C_NAME, C_RATE, C_SC, C_SH, C_TK, C_SRC, C_STATE, C_AUDIO, C_METHOD, C_OFF, C_CONF, C_DUR) = range(len(COLS))
+SLATE_COLS = {C_SC: "scene", C_SH: "shot", C_TK: "take"}
+
+
+def is_video(row) -> bool:
+    return hasattr(row, "video")
+
+
+def row_path(row) -> Path:
+    return row.video.path if is_video(row) else row.info.path
+
+
+def row_info(row):
+    return row.video if is_video(row) else row.info
 
 
 class DropZone(QFrame):
@@ -150,6 +171,29 @@ class Worker(QThread):
             self.failed.emit("Proceso cancelado.")
         except Exception as e:
             traceback.print_exc()
+            self.failed.emit(str(e))
+
+
+class LoadWorker(QThread):
+    """Lee la lista de videos y audios de las carpetas (metadatos), sin analizar."""
+    done = Signal(object, object)
+    failed = Signal(str)
+
+    def __init__(self, video_dir, audio_dir):
+        super().__init__()
+        self.video_dir, self.audio_dir = video_dir, audio_dir
+
+    def run(self):
+        try:
+            vids = scan_folder(Path(self.video_dir), "video") if self.video_dir else []
+            auds = scan_folder(Path(self.audio_dir), "audio") if self.audio_dir else []
+            # si la carpeta de video también tiene audios sueltos, se muestran
+            if self.video_dir and (not self.audio_dir or Path(self.audio_dir) != Path(self.video_dir)):
+                auds += [a for a in scan_folder(Path(self.video_dir), "audio") if a not in auds]
+            vset = set(vids)
+            auds = [a for a in auds if a not in vset]
+            self.done.emit([probe(v) for v in vids], [probe(a) for a in auds])
+        except Exception as e:
             self.failed.emit(str(e))
 
 
@@ -261,9 +305,24 @@ class MainWindow(QMainWindow):
         self.status = QLabel(""); self.status.setObjectName("hint")
         lay.addWidget(self.status)
 
-        self.table = QTableWidget(0, 11)
-        self.table.setHorizontalHeaderLabels(["Estado", "Video", "Audio", "Método", "Desfase", "Confianza",
-                                              "Escena", "Plano", "Toma", "Fuente", "Valoración"])
+        bar = QHBoxLayout(); bar.setSpacing(10)
+        lt = QLabel("Archivos"); lt.setObjectName("dropTitle"); bar.addWidget(lt)
+        self.show_kind = QComboBox()
+        for key, label in (("all", "Videos y audios"), ("video", "Solo videos"), ("audio", "Solo audios")):
+            self.show_kind.addItem(label, key)
+        self.show_kind.currentIndexChanged.connect(self._apply_filter)
+        bar.addWidget(self.show_kind)
+        self.list_info = QLabel(""); self.list_info.setObjectName("hint")
+        bar.addWidget(self.list_info, 1)
+        self.save_btn = QPushButton("Guardar cambios"); self.save_btn.setEnabled(False)
+        self.save_btn.setToolTip("Aplica los nombres nuevos escritos en la columna Archivo y guarda la\n"
+                                 "clasificación (valoración, escena / plano / toma) en cada carpeta.")
+        self.save_btn.clicked.connect(self.do_save)
+        bar.addWidget(self.save_btn)
+        lay.addLayout(bar)
+
+        self.table = QTableWidget(0, len(COLS))
+        self.table.setHorizontalHeaderLabels(COLS)
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
                                    | QAbstractItemView.AnyKeyPressed)
@@ -272,9 +331,10 @@ class MainWindow(QMainWindow):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(1, QHeaderView.Stretch)
-        hh.setSectionResizeMode(2, QHeaderView.Stretch)
-        hh.moveSection(10, 2)           # la valoración, al lado del nombre del video
+        for c, wdt in ((C_NAME, 230), (C_AUDIO, 170)):
+            hh.setSectionResizeMode(c, QHeaderView.Interactive)
+            hh.resizeSection(c, wdt)
+        hh.setStretchLastSection(True)
         self.preview = Preview()
         self.preview.slate_edited.connect(self.on_preview_slate)
         self.preview.rating_set.connect(self.set_rating)
@@ -284,7 +344,7 @@ class MainWindow(QMainWindow):
         split.addWidget(self.preview)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 2)
-        split.setSizes([760, 520])
+        split.setSizes([800, 500])
         lay.addWidget(split, 1)
 
         end = QHBoxLayout()
@@ -325,7 +385,67 @@ class MainWindow(QMainWindow):
             cb.setChecked(str(self.settings.value(k, "true")).lower() == "true")
         self.vzone.changed.connect(self._ready)
         self.azone.changed.connect(self._ready)
+        self.loader: LoadWorker | None = None
+        self.vzone.changed.connect(lambda *_: self.load_list())
+        self.azone.changed.connect(lambda *_: self.load_list())
         self._ready()
+        if self.vzone.path or self.azone.path:
+            self.load_list()
+
+    # ------------------------------------------------------------------ lista de archivos
+    def load_list(self):
+        if self.worker and self.worker.isRunning():
+            return
+        if self.loader and self.loader.isRunning():
+            self._reload_pending = True       # se vuelve a leer al terminar la lectura en curso
+            return
+        self._reload_pending = False
+        v = self.vzone.path if self.vzone.path and Path(self.vzone.path).is_dir() else None
+        a = self.azone.path if self.azone.path and Path(self.azone.path).is_dir() else None
+        if not v and not a:
+            return
+        if any(getattr(r, "pending_name", None) for r in self.rows):
+            if QMessageBox.question(self, "Cambios sin guardar",
+                                    "Hay nombres nuevos sin guardar. ¿Descartarlos y cargar la carpeta?") != QMessageBox.Yes:
+                return
+        self.list_info.setText("Leyendo archivos…")
+        self.loader = LoadWorker(v, a)
+        self.loader.done.connect(self.on_loaded)
+        self.loader.failed.connect(lambda m: self.list_info.setText(f"No se pudo leer la carpeta: {m}"))
+        self.loader.start()
+
+    def on_loaded(self, videos, audios):
+        if getattr(self, "_reload_pending", False):
+            self._reload_pending = False
+            QTimer.singleShot(0, self.load_list)
+            return
+        self.preview.release()
+        self.preview.result = None
+        self.job = None
+        old = {row_path(r): r for r in self.rows}
+        rows = [SyncResult(video=v) for v in videos] + [AudioRow(info=a) for a in audios]
+        saved = catalog.load([row_path(r) for r in rows])
+        for r in rows:
+            p = row_path(r)
+            src = old.get(p) or None
+            if p in saved:
+                r.rating = saved[p]["rating"]
+                r.slate = saved[p]["slate"]
+            if src is not None:            # lo editado en esta sesión manda
+                r.rating = src.rating or r.rating
+                r.slate = src.slate or r.slate
+        for b in (self.open_report, self.open_folder, self.reexport):
+            b.setEnabled(False)
+        self._fill_rows(rows)
+        self.rename_btn.setEnabled(any(is_video(r) and r.slate is not None and r.slate.scene and r.slate.take for r in rows))
+        n_saved = sum(1 for r in rows if row_path(r) in saved)
+        self.summary.setText(f"{len(videos)} videos · {len(audios)} audios" +
+                             (f" · {n_saved} con clasificación guardada" if n_saved else ""))
+
+    def _apply_filter(self, *_):
+        k = self.show_kind.currentData()
+        for i, r in enumerate(self.rows):
+            self.table.setRowHidden(i, (k == "video" and not is_video(r)) or (k == "audio" and is_video(r)))
 
     def _checks(self):
         return (("f_fcp", self.f_fcp), ("f_ppro", self.f_ppro), ("mt_group", self.mt_group),
@@ -413,8 +533,13 @@ class MainWindow(QMainWindow):
         s = Settings(mode="order" if order_only else self.mode.currentData(), clap_search_seconds=self.secs.value(),
                      group_tracks=self.mt_group.isChecked(), extra_recorders=self.mt_extra.isChecked())
         out = self.out.text().strip() or str(default_out_dir(Path(v)))
-        self.preview.stop()
-        self.table.setRowCount(0)
+        if any(getattr(r, "pending_name", None) for r in self.rows):
+            QMessageBox.information(self, "Cambios sin guardar",
+                                    "Hay nombres nuevos sin aplicar. Tocá «Guardar cambios» antes de continuar.")
+            return
+        s.skip_slate = {r.video.path for r in self.rows if is_video(r) and r.slate is not None
+                        and r.slate.source == "manual" and r.slate.scene and r.slate.take}
+        self.preview.release()
         self.summary.setText("")
         self.open_report.setEnabled(False); self.open_folder.setEnabled(False); self.reexport.setEnabled(False)
         self.rename_btn.setEnabled(False); self.undo_btn.setVisible(False)
@@ -424,6 +549,7 @@ class MainWindow(QMainWindow):
         self.worker.done.connect(self.on_done)
         self.worker.failed.connect(self.on_failed)
         self._set_running(True, action)
+        self.save_btn.setEnabled(False)
         self.worker.start()
 
     def on_progress(self, frac: float, msg: str):
@@ -440,8 +566,28 @@ class MainWindow(QMainWindow):
     def on_done(self, job: JobOutput):
         self.job = job
         self._set_running(False)
-        self._fill_table(job)
+        old = {row_path(r): r for r in self.rows}
         res = job.run.results
+        for r in res:                         # conservar lo clasificado antes de analizar
+            o = old.get(r.video.path)
+            if o is not None:
+                r.rating = o.rating
+                if o.slate is not None and (o.slate.source == "manual" or r.slate is None):
+                    r.slate = o.slate
+        audio_rows = []
+        seen = set()
+        for g in job.run.audios:              # mismas pistas que usa la línea de tiempo
+            for m in g.members:
+                o = old.get(m.path)
+                audio_rows.append(AudioRow(info=m, rating=o.rating if o else None, slate=o.slate if o else None))
+                seen.add(m.path)
+        audio_rows += [r for r in self.rows if not is_video(r) and r.info.path not in seen]
+        try:
+            export(job)                       # con valoraciones y escenas manuales incluidas
+        except Exception:
+            pass
+        catalog.save(res + audio_rows)
+        self._fill_rows(res + audio_rows)
         n_ok = sum(r.status == "ok" for r in res)
         n_rev = sum(r.status == "revisar" for r in res)
         n_fail = sum(r.status == "fallo" for r in res)
@@ -463,45 +609,81 @@ class MainWindow(QMainWindow):
         self.status.setText(("Listo. Se generó: " + ", ".join(made) + ". Las instrucciones para importar están en el informe.")
                             if made else "Listo, pero no hubo clips para exportar.")
 
-    def _fill_table(self, job: JobOutput):
-        self.table.blockSignals(True)
-        res = job.run.results
+    # ------------------------------------------------------------------ tabla
+    def _fill_rows(self, rows):
         order = {"revisar": 0, "fallo": 1, "ok": 2}
-        if job.settings.mode == "order":
-            self.rows = sorted(res, key=lambda r: (r.slate.sort_key() if r.slate else (True,), r.video.name.lower()))
-        else:
-            self.rows = sorted(res, key=lambda r: (order[r.status], r.video.name.lower()))
+
+        def key(r):
+            if is_video(r):
+                st = order.get(r.status, 3) if (r.analyzed and self.job and self.job.settings.mode != "order") else 3
+                sk = r.slate.sort_key() if (r.slate is not None and not r.slate.empty) else (True,)
+                return (0, st, sk, r.video.name.lower())
+            return (1, 0, (True,), r.info.name.lower())
+
+        self.rows = sorted(rows, key=key)
+        self.table.blockSignals(True)
         self.table.setRowCount(len(self.rows))
         for i, r in enumerate(self.rows):
-            off = "—" if r.offset is None else f"{r.offset:+.4f} s  ({r.offset_frames:+.1f} fr)"
+            self._fill_row(i, r)
+        self.table.blockSignals(False)
+        self._apply_filter()
+        analyzed = any(is_video(r) and r.analyzed for r in self.rows)
+        sync_cols = analyzed and not (self.job and self.job.settings.mode == "order")
+        for c in (C_STATE, C_AUDIO, C_METHOD, C_OFF, C_CONF):
+            self.table.setColumnHidden(c, not sync_cols)
+        nv = sum(is_video(r) for r in self.rows)
+        self.list_info.setText(f"{nv} videos · {len(self.rows) - nv} audios — doble clic en Archivo, Escena, Plano o "
+                               "Toma para editar; clic en una fila para verla.")
+        self._update_save()
+
+    def _cell(self, text, editable=False, color=None, tip=None, bold=False):
+        it = QTableWidgetItem(text)
+        if not editable:
+            it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+        if color:
+            it.setForeground(QColor(color))
+        if tip:
+            it.setToolTip(tip)
+        if bold:
+            f = QFont(); f.setBold(True); it.setFont(f)
+        return it
+
+    def _fill_row(self, i, r):
+        t = self.table
+        info = row_info(r)
+        vid = is_video(r)
+        t.setItem(i, C_TYPE, self._cell("🎬 Video" if vid else "🎙 Audio", color="#9c9a94"))
+        pend = getattr(r, "pending_name", None)
+        t.setItem(i, C_NAME, self._cell(pend or info.name, editable=True,
+                                         color=STATUS_COLOR["revisar"] if pend else None,
+                                         tip=("Nombre nuevo pendiente: se aplica con «Guardar cambios».\nActual: " + info.name)
+                                         if pend else "Doble clic para cambiar el nombre", bold=bool(pend)))
+        t.setCellWidget(i, C_RATE, self._rating_combo(r))
+        sl = r.slate
+        for c, k in SLATE_COLS.items():
+            t.setItem(i, c, self._cell((getattr(sl, k) or "") if sl else "", editable=True,
+                                       color=STATUS_COLOR["revisar"] if (sl is not None and sl.review) else None,
+                                       tip="Doble clic para corregir"))
+        src = (sl.source + (" · revisar" if sl.review else "")) if sl else ""
+        t.setItem(i, C_SRC, self._cell(src, tip="\n".join(f"{k}: {v}" for k, v in sl.detail.items()) if sl else None))
+        dur = float(info.duration or 0)
+        t.setItem(i, C_DUR, self._cell(f"{int(dur // 60)}:{dur % 60:05.2f}"))
+        if vid and r.analyzed:
+            sync = r.method != "sin-sincro"
+            t.setItem(i, C_STATE, self._cell(STATUS_LABEL[r.status] if sync else "—",
+                                             color=STATUS_COLOR[r.status] if sync else None, bold=sync,
+                                             tip=" ".join(r.notes) or None))
             aname = r.audio.name if r.audio else "—"
             if r.extras:
                 aname += "  + " + ", ".join(e.audio.name for e in r.extras)
-            sl = r.slate
-            src = ""
-            if sl is not None:
-                src = sl.source + (" · revisar" if sl.review else "")
-            vals = [STATUS_LABEL[r.status], r.video.name, aname, METHOD_LABEL.get(r.method, r.method), off,
-                    "—" if r.method in ("sin-sincro", "none", "error") else f"{int(round(r.confidence * 100))} %",
-                    (sl.scene or "") if sl else "", (sl.shot or "") if sl else "", (sl.take or "") if sl else "", src]
-            for j, val in enumerate(vals):
-                it = QTableWidgetItem(val)
-                if j < 6 or j == 9:
-                    it.setFlags(it.flags() & ~Qt.ItemIsEditable)
-                if j == 0:
-                    it.setForeground(QColor(STATUS_COLOR[r.status]))
-                    f = QFont(); f.setBold(True); it.setFont(f)
-                if j in (1, 2):
-                    it.setToolTip(" ".join(r.notes))
-                if j in (6, 7, 8):
-                    it.setToolTip("Doble clic para corregir")
-                    if sl is not None and sl.review:
-                        it.setForeground(QColor(STATUS_COLOR["revisar"]))
-                if j == 9 and sl is not None:
-                    it.setToolTip("\n".join(f"{k}: {v}" for k, v in sl.detail.items()))
-                self.table.setItem(i, j, it)
-            self.table.setCellWidget(i, 10, self._rating_combo(r))
-        self.table.blockSignals(False)
+            t.setItem(i, C_AUDIO, self._cell(aname))
+            t.setItem(i, C_METHOD, self._cell(METHOD_LABEL.get(r.method, r.method)))
+            t.setItem(i, C_OFF, self._cell("—" if r.offset is None else f"{r.offset:+.4f} s ({r.offset_frames:+.1f} fr)"))
+            t.setItem(i, C_CONF, self._cell("—" if r.method in ("sin-sincro", "none", "error")
+                                            else f"{int(round(r.confidence * 100))} %"))
+        else:
+            for c in (C_STATE, C_AUDIO, C_METHOD, C_OFF, C_CONF):
+                t.setItem(i, c, self._cell(""))
 
     RATINGS = [(None, "—"), ("buena", "✓ Buena"), ("revisar", "? Revisar"), ("no", "✕ No")]
     RATING_COLOR = {None: "#9c9a94", "buena": "#6fd39f", "revisar": "#f0c065", "no": "#f2a49d"}
@@ -512,15 +694,29 @@ class MainWindow(QMainWindow):
             cb.addItem(label, key)
         cb.setCurrentIndex([k for k, _ in self.RATINGS].index(r.rating))
         cb.setStyleSheet(f"QComboBox {{ color: {self.RATING_COLOR[r.rating]}; padding: 2px 6px; }}")
-        cb.setToolTip("Marcá la toma como buena, para revisar o descartada (no).\n"
-                      "Al exportar podés filtrar por valoración.")
+        cb.setToolTip("Marcá el archivo como bueno, para revisar o descartado (no).\n"
+                      "Al exportar podés filtrar las tomas por valoración.")
         cb.currentIndexChanged.connect(lambda _i, r=r, cb=cb: self.set_rating(r, cb.currentData()))
         return cb
+
+    def _dirty(self):
+        if self.job:
+            self.reexport.setText("Exportar… ●")
+        self._update_save(force=True)
+
+    def _update_save(self, force=False):
+        pend = sum(1 for r in self.rows if getattr(r, "pending_name", None))
+        if force:
+            self._unsaved = True
+        unsaved = getattr(self, "_unsaved", False) or pend
+        self.save_btn.setEnabled(bool(self.rows) and bool(unsaved))
+        self.save_btn.setText(f"Guardar cambios ({pend} nombres)" if pend else
+                              ("Guardar cambios ●" if unsaved else "Guardar cambios"))
 
     def set_rating(self, r, rating):
         r.rating = rating
         if r in self.rows:
-            cb = self.table.cellWidget(self.rows.index(r), 10)
+            cb = self.table.cellWidget(self.rows.index(r), C_RATE)
             if cb is not None and cb.currentData() != rating:
                 cb.blockSignals(True)
                 cb.setCurrentIndex([k for k, _ in self.RATINGS].index(rating))
@@ -529,7 +725,7 @@ class MainWindow(QMainWindow):
                 cb.setStyleSheet(f"QComboBox {{ color: {self.RATING_COLOR[rating]}; padding: 2px 6px; }}")
         if self.preview.result is r:
             self.preview.show_rating(rating)
-        self.reexport.setText("Exportar… ●")
+        self._dirty()
 
     def _set_slate(self, r, **vals):
         if r.slate is None:
@@ -539,32 +735,33 @@ class MainWindow(QMainWindow):
         r.slate.source = "manual"
         r.slate.review = False
         r.slate.confidence = 1.0
-        if self.job:
-            self.reexport.setEnabled(True)
-            self.rename_btn.setEnabled(any(x.slate is not None and x.slate.scene and x.slate.take
-                                           for x in self.job.run.results))
-        self.reexport.setText("Exportar… ●")
+        self.rename_btn.setEnabled(any(is_video(x) and x.slate is not None and x.slate.scene and x.slate.take
+                                       for x in self.rows))
         if r in self.rows:
-            row = self.rows.index(r)
             self.table.blockSignals(True)
-            for c, k in ((6, "scene"), (7, "shot"), (8, "take")):
-                cell = self.table.item(row, c)
-                if cell:
-                    cell.setText(getattr(r.slate, k) or "")
-                    cell.setForeground(QColor("#e9e7e2"))
-            src = self.table.item(row, 9)
-            if src:
-                src.setText("manual")
+            self._fill_row(self.rows.index(r), r)
             self.table.blockSignals(False)
+        self._dirty()
 
     def on_item_changed(self, it: QTableWidgetItem):
         col, row = it.column(), it.row()
-        if col not in (6, 7, 8) or row >= len(self.rows):
+        if row >= len(self.rows):
             return
         r = self.rows[row]
-        self._set_slate(r, **{("scene", "shot", "take")[col - 6]: it.text()})
-        if self.preview.result is r:
-            self.preview._fill_slate()
+        if col in SLATE_COLS:
+            self._set_slate(r, **{SLATE_COLS[col]: it.text()})
+            if self.preview.result is r:
+                self.preview._fill_slate()
+        elif col == C_NAME:
+            info = row_info(r)
+            text = it.text().strip()
+            if text and not text.lower().endswith(info.path.suffix.lower()):
+                text += info.path.suffix
+            r.pending_name = text if (text and text != info.name) else None
+            self.table.blockSignals(True)
+            self._fill_row(row, r)
+            self.table.blockSignals(False)
+            self._update_save()
 
     def on_preview_slate(self, r, scene, shot, take):
         self._set_slate(r, scene=scene, shot=shot, take=take)
@@ -573,31 +770,88 @@ class MainWindow(QMainWindow):
         if row < 0 or row >= len(self.rows) or row == prev_row:
             return
         r = self.rows[row]
-        if r.video.error is None and r.video.has_video and self.preview.result is not r:
-            self.preview.load(r)
+        if self.preview.result is r:
+            return
+        if is_video(r):
+            if r.video.error is None and r.video.has_video:
+                self.preview.load(r)
+        elif r.info.error is None:
+            self.preview.load_audio(r)
 
-    def do_rename(self):
-        if not self.job:
-            return
-        dlg = RenameDialog(self, self.job)
-        if dlg.exec() != QDialog.Accepted:
-            return
-        items = dlg.items
+    # ------------------------------------------------------------------ guardar / renombrar
+    def _apply_renames(self, items):
+        """Renombra en disco, actualiza clasificación guardada y líneas de tiempo."""
         current = self.preview.result
         self.preview.release()
-        done, errors, log = renamer.apply(items, self.job.out_dir)
-        try:
-            export(self.job)        # las líneas de tiempo apuntan ahora a los nombres nuevos
-        except Exception as e:
-            errors.append((None, f"No se pudieron regenerar las líneas de tiempo: {e}"))
-        self._fill_table(self.job)
-        self._status_done(self.job)
-        if current is not None:
-            self.preview.load(current)
+        log_dir = self.job.out_dir if self.job else Path(self.vzone.path or self.azone.path) / "SincroClap_registros"
+        done, errors, log = renamer.apply(items, log_dir)
+        for it in done:
+            catalog.rename_entry(it.src, it.dst)
+        if self.job:
+            try:
+                export(self.job)        # las líneas de tiempo apuntan ahora a los nombres nuevos
+            except Exception as e:
+                errors.append((None, f"No se pudieron regenerar las líneas de tiempo: {e}"))
         if done:
             self.last_rename_log = log
             self.undo_btn.setVisible(True)
-        msg = f"Se renombraron {len(done)} archivos. Las líneas de tiempo se regeneraron con los nombres nuevos."
+        return done, errors, current
+
+    def do_save(self):
+        items = []
+        for r in self.rows:
+            pend = getattr(r, "pending_name", None)
+            if not pend:
+                continue
+            src = row_path(r)
+            if re.search(r'[<>:"/\\|?*]', pend):
+                QMessageBox.information(self, "Nombre inválido", f"El nombre «{pend}» tiene caracteres no permitidos "
+                                        "(< > : \" / \\ | ? *).")
+                return
+            dst = src.with_name(pend)
+            if dst.exists() or any(x.dst == dst for x in items):
+                QMessageBox.information(self, "Nombre repetido", f"Ya existe un archivo llamado «{pend}».")
+                return
+            items.append(renamer.RenameItem(src, dst, "video" if is_video(r) else "audio", r, False))
+        done, errors = [], []
+        current = None
+        if items:
+            done, errors, current = self._apply_renames(items)
+            for it in done:
+                it.result.pending_name = None
+        written = catalog.save(self.rows)
+        self._unsaved = False
+        self._fill_rows(self.rows)
+        if current is not None:
+            (self.preview.load if is_video(current) else self.preview.load_audio)(current)
+        msg = []
+        if items:
+            msg.append(f"Se renombraron {len(done)} de {len(items)} archivos.")
+        msg.append(f"Clasificación guardada en {len(written)} carpeta{'s' if len(written) != 1 else ''} "
+                   f"({catalog.CATALOG_NAME}).")
+        if self.job and done:
+            msg.append("Las líneas de tiempo se regeneraron con los nombres nuevos.")
+        if errors:
+            msg.append("\nNo se pudieron renombrar:\n" + "\n".join(
+                f"• {it.src.name if it else ''} {e}" for it, e in errors[:12]))
+            QMessageBox.warning(self, "Guardar cambios", "\n".join(msg))
+        else:
+            self.status.setText(" ".join(msg))
+
+    def do_rename(self):
+        dlg = RenameDialog(self, [r for r in self.rows if is_video(r)])
+        if dlg.exec() != QDialog.Accepted:
+            return
+        done, errors, current = self._apply_renames(dlg.items)
+        catalog.save(self.rows)
+        self._fill_rows(self.rows)
+        if self.job:
+            self._status_done(self.job)
+        if current is not None:
+            (self.preview.load if is_video(current) else self.preview.load_audio)(current)
+        msg = f"Se renombraron {len(done)} archivos."
+        if self.job:
+            msg += " Las líneas de tiempo se regeneraron con los nombres nuevos."
         if errors:
             msg += "\n\nNo se pudieron renombrar:\n" + "\n".join(
                 f"• {it.src.name if it else ''} {e}" for it, e in errors[:12])
@@ -606,19 +860,21 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Renombrado", msg)
 
     def do_undo(self):
-        if not (self.job and self.last_rename_log):
+        if not self.last_rename_log:
             return
         current = self.preview.result
         self.preview.release()
-        ok, errs = renamer.undo(self.last_rename_log, self.job.run.results)
+        ok, errs = renamer.undo(self.last_rename_log, self.rows)
+        if self.job:
+            try:
+                export(self.job)
+            except Exception:
+                pass
+            self._status_done(self.job)
+        catalog.save(self.rows)
+        self._fill_rows(self.rows)
         if current is not None:
-            self.preview.load(current)
-        try:
-            export(self.job)
-        except Exception:
-            pass
-        self._fill_table(self.job)
-        self._status_done(self.job)
+            (self.preview.load if is_video(current) else self.preview.load_audio)(current)
         self.undo_btn.setVisible(False)
         self.last_rename_log = None
         text = f"Se restauraron {ok} nombres originales."
@@ -634,6 +890,7 @@ class MainWindow(QMainWindow):
             return
         ratings, orders = dlg.choice()
         self.last_export = (ratings, orders)
+        catalog.save(self.rows)
         try:
             export(self.job, ratings=ratings, orders=orders)
         except Exception as e:
@@ -698,9 +955,9 @@ class ExportDialog(QDialog):
 class RenameDialog(QDialog):
     """Vista previa del renombrado: nombre actual → nombre nuevo, con casillas para elegir."""
 
-    def __init__(self, parent, job: JobOutput):
+    def __init__(self, parent, video_rows: list):
         super().__init__(parent)
-        self.job = job
+        self.video_rows = video_rows
         self.setWindowTitle("Renombrar archivos según la claqueta")
         self.resize(900, 560)
         lay = QVBoxLayout(self)
@@ -746,7 +1003,7 @@ class RenameDialog(QDialog):
         self._refresh()
 
     def _refresh(self, *_):
-        self.items = renamer.plan(self.job.run.results, self.pattern.currentData(), self.with_audio.isChecked())
+        self.items = renamer.plan(self.video_rows, self.pattern.currentData(), self.with_audio.isChecked())
         self.table.blockSignals(True)
         self.table.setRowCount(len(self.items))
         for i, it in enumerate(self.items):

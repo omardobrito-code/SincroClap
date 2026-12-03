@@ -1,8 +1,22 @@
-# SincroClap 0.5
+# SincroClap 0.6
 
 Sincronización masiva de audio y video para DaVinci Resolve, Premiere Pro y Final Cut Pro (Windows y macOS).
 
 La app analiza una carpeta de videos y una de audios del grabador, encuentra qué audio corresponde a cada clip y en qué punto exacto coincide, y entrega la **línea de tiempo** lista para importar (FCPXML para Resolve y Final Cut, XML para Premiere), más un **informe** con cada par, el método usado y el nivel de confianza.
+
+## Dos pasos: clasificar y, si querés, sincronizar u ordenar
+
+**1. Clasificar (sin sincronizar).** Apenas elegís la carpeta de video y/o la de audio, la lista de archivos aparece en la tabla. Ahí podés, para videos y audios:
+
+- **Cambiar el nombre:** doble clic en la columna *Archivo*. El nombre nuevo queda en amarillo hasta que tocás **Guardar cambios**.
+- **Valorar:** ✓ Buena, ? Revisar o ✕ No.
+- **Escena / Plano / Toma:** doble clic para escribirlos.
+- **Previsualizar:** clic en la fila para verla o escucharla en el reproductor.
+- **Mostrar** solo videos, solo audios o ambos.
+
+**Guardar cambios** aplica los nombres nuevos y guarda la clasificación en un archivo `SincroClap_clasificacion.json` dentro de cada carpeta, así la retomás otro día (o en otra computadora, si copiás la carpeta). Los registros para deshacer renombrados quedan en `SincroClap_registros`.
+
+**2. Seguir (opcional).** Con **Sincronizar**, **Ordenar** o **Sincronizar y ordenar** se analizan los archivos. Lo que clasificaste se respeta: las escenas cargadas a mano no se vuelven a leer de la claqueta, y las valoraciones y los nombres nuevos se mantienen.
 
 ## Cómo sincroniza
 

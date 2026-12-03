@@ -131,9 +131,28 @@ class Preview(QFrame):
 
     def _clap_time(self) -> Optional[float]:
         r = self.result
-        if r is None:
+        if r is None or not hasattr(r, "video"):
             return None
         return r.clap_video_time
+
+    def load_audio(self, row):
+        """Carga un archivo de audio suelto (fila de audio de la tabla)."""
+        self.player.stop()
+        self.result = row
+        info = row.info
+        self._fps = 25.0
+        self.title.setText(info.name)
+        ch = info.channels or 1
+        self.info.setText(f"Audio · {float(info.duration):.1f} s · {info.sample_rate or 48000} Hz · "
+                          f"{ch} canal{'es' if ch > 1 else ''}")
+        self.source.blockSignals(True)
+        self.source.clear()
+        self.source.addItem(f"Audio: {info.name}", ("file", info))
+        self.source.blockSignals(False)
+        self._fill_slate()
+        self.show_rating(row.rating)
+        self._set_source(("file", info), 0)
+        self._enable(True)
 
     def load(self, r):
         self.player.stop()
@@ -173,6 +192,8 @@ class Preview(QFrame):
     def _offset_of(self, data) -> float:
         """Segundos del archivo que corresponden a t=0 del video."""
         kind, payload = data
+        if kind == "file":
+            return 0.0
         if kind == "audio":
             return float(self.result.offset) - self.result.audio.member_shift(payload)
         if kind == "extra":
@@ -181,9 +202,15 @@ class Preview(QFrame):
 
     def _set_source(self, data, video_time: float):
         kind, payload = data
-        path = self.result.video.path if kind == "video" else (payload if kind == "audio" else payload[0]).path
+        if kind == "video":
+            path = self.result.video.path
+        elif kind in ("audio", "file"):
+            path = payload.path
+        else:
+            path = payload[0].path
         self._cur = data
         self.stack.setCurrentIndex(0 if kind == "video" else 1)
+        self.audio_card.setText("🎙  " + ("Audio del archivo" if kind == "file" else "Reproduciendo el audio del grabador"))
         self._pending = int(max(0.0, video_time + self._offset_of(data)) * 1000)
         self.player.setSource(QUrl.fromLocalFile(str(path)))
 

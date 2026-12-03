@@ -34,6 +34,7 @@ class Settings:
     extra_candidates: int = 8          # grabadores a probar por toma en esa búsqueda
     extra_accept_ratio: float = 2.5    # relación de pico mínima para sumar un grabador extra
     read_slate: bool = True            # leer escena/plano/toma (claqueta, voz, metadatos, nombre)
+    skip_slate: set = field(default_factory=set)   # videos ya clasificados a mano: no se vuelven a leer
 
 
 @dataclass
@@ -58,6 +59,8 @@ class SyncResult:
     extras: list[ExtraTrack] = field(default_factory=list)
     slate: Optional[SlateInfo] = None
     rating: Optional[str] = None      # valoración de la toma: "buena" | "revisar" | "no" | None (sin marcar)
+    pending_name: Optional[str] = None  # nombre nuevo escrito a mano, se aplica con "Guardar cambios"
+    analyzed: bool = False             # True cuando pasó por sincronizar / ordenar
     slate_thumb: Optional[bytes] = None
 
     @property
@@ -172,7 +175,7 @@ class Engine:
             groups = [AudioGroup([a]) for a in audios_ok]
         audios = groups  # de acá en adelante cada "audio" es un grupo (una o varias pistas)
 
-        results = [SyncResult(video=v) for v in videos]
+        results = [SyncResult(video=v, analyzed=True) for v in videos]
         for r in results:
             if r.video.error:
                 r.method, r.status = "error", "fallo"
@@ -446,7 +449,7 @@ class Engine:
 
     # ------------------------------------------------------------------ escena / plano / toma
     def _slate_pass(self, results: list[SyncResult], warnings: list[str], p0: float, p1: float):
-        todo = [r for r in results if r.video.error is None and r.video.has_video]
+        todo = [r for r in results if r.video.error is None and r.video.has_video and r.video.path not in self.s.skip_slate]
         if not todo:
             return
         self.progress(p0, "Cargando lectura de claqueta y voz…")
