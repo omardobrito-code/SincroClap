@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, QSettings, Qt, QThread, Signal
+from PySide6.QtCore import QPointF, QRectF, QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtMultimedia import QVideoFrame
 from PySide6.QtWidgets import QComboBox, QFileDialog, QMessageBox, QSizePolicy, QWidget
@@ -26,18 +26,36 @@ class VideoView(QWidget):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self._src: Optional[QImage] = None       # último cuadro sin LUT (para re-aplicar en pausa)
         self._shown: Optional[QImage] = None
+        self._frame: Optional[QVideoFrame] = None
+        self._scheduled = False
+        self.playing = False
         self.applier = lutmod.LutApplier()
 
     def set_lut(self, table: Optional[np.ndarray]):
         self.applier = lutmod.LutApplier(table)
         self._render()
 
+    def set_playing(self, on: bool):
+        self.playing = on
+        if not on:                                # en pausa: el cuadro quieto a calidad completa
+            self._render()
+
     def clear(self):
-        self._src = self._shown = None
+        self._src = self._shown = self._frame = None
         self.update()
 
     def on_frame(self, frame: QVideoFrame):
-        if not frame.isValid():
+        # Solo se guarda el cuadro: si la interfaz viene atrasada, los cuadros intermedios se descartan
+        # en lugar de acumularse (antes se encolaban todos y la app se congelaba)
+        self._frame = frame
+        if not self._scheduled:
+            self._scheduled = True
+            QTimer.singleShot(0, self._consume)
+
+    def _consume(self):
+        self._scheduled = False
+        frame, self._frame = self._frame, None
+        if frame is None or not frame.isValid():
             return
         img = frame.toImage()
         if img.isNull():
@@ -50,7 +68,14 @@ class VideoView(QWidget):
             self.update()
             return
         w, h = max(1, self.width()), max(1, self.height())
-        img = self._src.scaled(w, h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        if self.playing:
+            # Reproduciendo: se procesa a un tamaño acotado y se agranda al dibujar
+            cap = 1280 if self.applier.table is not None else 1920
+            if w > cap:
+                h, w = max(1, h * cap // w), cap
+            img = self._src.scaled(w, h, Qt.KeepAspectRatio, Qt.FastTransformation)
+        else:
+            img = self._src.scaled(w, h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         if self.applier.table is not None:
             img = img.convertToFormat(QImage.Format_RGB888)
             bw, bh, bpl = img.width(), img.height(), img.bytesPerLine()
@@ -69,6 +94,7 @@ class VideoView(QWidget):
 
     def copy_from(self, other: "VideoView"):
         self.applier = other.applier
+        self.playing = other.playing
         self._src = other._src
         self._render()
 
@@ -76,9 +102,13 @@ class VideoView(QWidget):
         p = QPainter(self)
         p.fillRect(self.rect(), QColor("#000000"))
         if self._shown is not None:
-            x = (self.width() - self._shown.width()) // 2
-            y = (self.height() - self._shown.height()) // 2
-            p.drawImage(x, y, self._shown)
+            sw, sh = self._shown.width(), self._shown.height()
+            k = min(self.width() / sw, self.height() / sh)
+            if k > 1.001 and sw < self.width() - 1 and sh < self.height() - 1:   # imagen reducida: agrandar
+                tw, th = sw * k, sh * k
+                p.drawImage(QRectF((self.width() - tw) / 2, (self.height() - th) / 2, tw, th), self._shown)
+            else:
+                p.drawImage((self.width() - sw) // 2, (self.height() - sh) // 2, self._shown)
         p.end()
 
 
@@ -225,20 +255,11 @@ class _PeaksWorker(QThread):
         self.path = path
 
     def run(self):
+        from . import background
         try:
-            x = load_audio(self.path, sr=2000)
+            env = background.run(background.peaks, str(self.path))
         except Exception:
-            x = np.zeros(0, dtype=np.float32)
-        n = 4000                                  # columnas de la envolvente
-        if x.size == 0:
             env = np.zeros((2, 1), dtype=np.float32)
-        else:
-            k = max(1, x.size // n)
-            m = (x.size // k) * k
-            blocks = x[:m].reshape(-1, k)
-            env = np.stack([blocks.min(axis=1), blocks.max(axis=1)])
-            peak = float(np.max(np.abs(env))) or 1.0
-            env = env / peak
         self.done.emit(self.path, env)
 
 

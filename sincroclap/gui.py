@@ -1175,6 +1175,8 @@ class RenameDialog(QDialog):
 
 def main() -> int:
     app = QApplication(sys.argv)
+    from . import background
+    app.aboutToQuit.connect(background.shutdown)    # cerrar los procesos auxiliares al salir
     app.setApplicationName("SincroClap")
     icon = Path(__file__).with_name("logo.png")
     if icon.exists():

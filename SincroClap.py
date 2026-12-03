@@ -71,6 +71,13 @@ def self_test() -> int:
         info = probe(wav)
         a = load_audio(wav, 8000)
         assert info.has_audio and abs(float(info.duration) - 1.0) < 0.05 and a.size > 7000
+        # Procesos auxiliares de la vista previa (claqueta y forma de onda) en el ejecutable
+        from sincroclap import background
+        fut = background.submit(background.peaks, str(wav))
+        assert fut is not None, "no arrancan los procesos auxiliares"
+        env = fut.result(timeout=180)
+        assert env.shape[0] == 2 and env.shape[1] > 1
+        background.shutdown()
     return 0
 
 

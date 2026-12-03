@@ -25,27 +25,27 @@ class _ClapFinder(QThread):
     def __init__(self, row, seconds: float = 45.0):
         super().__init__()
         self.row, self.seconds = row, seconds
+        self.fut = None
+
+    def cancel(self):
+        """Si todavía no empezó (otro archivo elegido), no se busca."""
+        if self.fut is not None:
+            self.fut.cancel()
 
     def run(self):
+        # La búsqueda corre en un proceso aparte con prioridad baja: así no traba la reproducción
+        from . import background
         t = None
+        v = self.row.video
+        self.fut = background.submit(background.clap_time, str(v.path), float(v.duration), bool(v.has_audio),
+                                     self.seconds)
         try:
-            from . import clapper
-            v = self.row.video
-            dur = float(v.duration)
-            vc = clapper.detect_clap_video(v.path, self.seconds, duration=dur)
-            if vc is not None and vc.confidence >= 0.15:
-                t = vc.time
-            elif dur > self.seconds:                     # claqueta de cola
-                vt = clapper.detect_clap_video(v.path, self.seconds, tail=True, duration=dur)
-                if vt is not None and vt.confidence >= 0.15:
-                    t = vt.time
-            if t is None and v.has_audio:                # el golpe en el audio de cámara
-                from .media import load_audio
-                ca = clapper.detect_clap_in_signal(load_audio(v.path, sr=clapper.AUDIO_SR, max_seconds=self.seconds),
-                                                   clapper.AUDIO_SR)
-                if ca is not None and ca.confidence >= 0.4:
-                    t = ca.time
-        except Exception:
+            t = self.fut.result() if self.fut is not None else \
+                background.clap_time(str(v.path), float(v.duration), bool(v.has_audio), self.seconds)
+        except Exception as e:
+            from concurrent.futures import CancelledError
+            if isinstance(e, CancelledError):
+                return                                   # se eligió otro archivo antes de empezar
             t = None
         self.found.emit(self.row, t)
 
@@ -214,6 +214,11 @@ class Preview(QFrame):
             return
         self.b_clap.setToolTip("Buscando la claqueta…")
         self._finders = [f for f in getattr(self, "_finders", []) if f.isRunning()]
+        for old in self._finders:
+            if old.row is not r:
+                old.cancel()
+        if any(old.row is r for old in self._finders):
+            return
         f = _ClapFinder(r)
         f.found.connect(self._clap_found)
         f.finished.connect(lambda f=f: self._finders.remove(f) if f in self._finders else None)
@@ -416,6 +421,11 @@ class Preview(QFrame):
             return
         self.full = FullscreenMonitor(self)
         self.full.video.copy_from(self.video)
+        # mientras está a pantalla completa, el monitor chico no se dibuja (doble trabajo por cuadro)
+        try:
+            self.sink.videoFrameChanged.disconnect(self.video.on_frame)
+        except (RuntimeError, TypeError):
+            pass
         self.sink.videoFrameChanged.connect(self.full.video.on_frame)
         self.full.closed.connect(self._exit_fullscreen)
         win = self.window().windowHandle()
@@ -429,12 +439,14 @@ class Preview(QFrame):
     def _exit_fullscreen(self):
         if self.full is None:
             return
+        full, self.full = self.full, None
         try:
-            self.sink.videoFrameChanged.disconnect(self.full.video.on_frame)
+            self.sink.videoFrameChanged.disconnect(full.video.on_frame)
         except (RuntimeError, TypeError):
             pass
-        self.full.deleteLater()
-        self.full = None
+        self.sink.videoFrameChanged.connect(self.video.on_frame)
+        self.video.copy_from(full.video)
+        full.deleteLater()
 
     def _update_full_bar(self):
         if self.full is not None and self.result is not None:
@@ -452,6 +464,10 @@ class Preview(QFrame):
             self._update_full_bar()
 
     def _state(self, st):
+        playing = st == QMediaPlayer.PlayingState
+        self.video.set_playing(playing)
+        if self.full is not None:
+            self.full.video.set_playing(playing)
         self._update_full_bar()
         self.b_play.setText("⏸  Pausa" if st == QMediaPlayer.PlayingState else "▶  Reproducir")
 
