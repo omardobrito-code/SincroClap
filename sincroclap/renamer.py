@@ -19,7 +19,7 @@ PATTERNS = {
 }
 
 # Prefijo que agrega SincroClap (para no duplicarlo si se renombra dos veces)
-_OUR_PREFIX = re.compile(r"^(?:E\d+[A-Z]{0,2}_(?:P\d+[A-Z]{0,2}_)?T\d+_(?:(?:Boom|Corbatero)\d+_)?|"
+_OUR_PREFIX = re.compile(r"^(?:E\d+[A-Z]{0,2}_(?:P\d+[A-Z]{0,2}_)?T\d+_(?:(?:Boom\d+|Corbatero\d+|MicDeCamara|Otro)_)?|"
                          r"Esc \w+ - (?:Plano \w+ - )?Toma \w+ - )", re.IGNORECASE)
 _BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
@@ -55,7 +55,10 @@ class RenameItem:
 
 
 def _mic_tag(mic: Optional[str]) -> str:
-    return re.sub(r"[^0-9A-Za-zÁÉÍÓÚáéíóúÑñ]", "", mic or "")
+    """'Mic de cámara' -> 'MicDeCamara', 'Boom 1' -> 'Boom1' (sin tildes ni espacios, para nombres de archivo)."""
+    import unicodedata
+    plain = "".join(c for c in unicodedata.normalize("NFD", mic or "") if unicodedata.category(c) != "Mn")
+    return "".join(w[:1].upper() + w[1:] for w in re.split(r"[^0-9A-Za-z]+", plain) if w)
 
 
 def audio_name(slate: SlateInfo, m, pattern: str, video_stem: str) -> Optional[str]:

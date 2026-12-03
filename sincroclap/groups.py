@@ -27,7 +27,7 @@ _SUFFIX = re.compile(
 _MIX_HINT = re.compile(r"(?:^|[_\-\s])(?:tr)?(?:lr|ms|mix[lr]?)$", re.IGNORECASE)
 
 
-MIC_PRESETS = [f"Boom {i}" for i in range(1, 5)] + [f"Corbatero {i}" for i in range(1, 5)]
+MIC_PRESETS = [f"Boom {i}" for i in range(1, 5)] + [f"Corbatero {i}" for i in range(1, 5)] + ["Mic de cámara", "Otro"]
 
 
 def mic_key(m: MediaInfo):

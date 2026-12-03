@@ -1,4 +1,4 @@
-# SincroClap 0.8
+# SincroClap 0.8.1
 
 Sincronización masiva de audio y video para DaVinci Resolve, Premiere Pro y Final Cut Pro (Windows y macOS).
 
@@ -20,7 +20,7 @@ La app analiza una carpeta de videos y una de audios del grabador, encuentra qu�
 
 > Un audio largo que cubre varias tomas (un corbatero grabando todo el día) conviene dejarlo **sin** escena / plano / toma: la app lo encuentra sola en cada toma. Si se lo clasifica con una toma, queda reservado para esa.
 
-**Mic / pista.** Para los audios hay una columna con Boom 1-4 y Corbatero 1-4 (o un nombre propio). Sirve para:
+**Mic / pista.** Para los audios hay una columna con Boom 1-4, Corbatero 1-4, Mic de cámara y Otro (o un nombre propio). Sirve para:
 
 - **Ordenar las pistas** en la línea de tiempo: el mismo micrófono va siempre a la misma pista en todas las tomas (Boom 1, Boom 2…, Corbatero 1…, y después las pistas sin asignar).
 - **Nombrar los clips** en la línea de tiempo (`Boom 1 · ZOOM0001_Tr1`).
