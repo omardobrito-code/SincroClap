@@ -1,4 +1,4 @@
-# SincroClap 0.8.1
+# SincroClap 0.8.2
 
 Sincronización masiva de audio y video para DaVinci Resolve, Premiere Pro y Final Cut Pro (Windows y macOS).
 

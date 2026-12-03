@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 
@@ -14,6 +14,38 @@ from PySide6.QtWidgets import (
     QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSlider,
     QStackedLayout, QVBoxLayout, QWidget,
 )
+
+
+class _ClapFinder(QThread):
+    """Busca el golpe de claqueta del video en segundo plano (para el botón «Claqueta»)."""
+    found = Signal(object, object)          # fila, segundos o None
+
+    def __init__(self, row, seconds: float = 45.0):
+        super().__init__()
+        self.row, self.seconds = row, seconds
+
+    def run(self):
+        t = None
+        try:
+            from . import clapper
+            v = self.row.video
+            dur = float(v.duration)
+            vc = clapper.detect_clap_video(v.path, self.seconds, duration=dur)
+            if vc is not None and vc.confidence >= 0.15:
+                t = vc.time
+            elif dur > self.seconds:                     # claqueta de cola
+                vt = clapper.detect_clap_video(v.path, self.seconds, tail=True, duration=dur)
+                if vt is not None and vt.confidence >= 0.15:
+                    t = vt.time
+            if t is None and v.has_audio:                # el golpe en el audio de cámara
+                from .media import load_audio
+                ca = clapper.detect_clap_in_signal(load_audio(v.path, sr=clapper.AUDIO_SR, max_seconds=self.seconds),
+                                                   clapper.AUDIO_SR)
+                if ca is not None and ca.confidence >= 0.4:
+                    t = ca.time
+        except Exception:
+            t = None
+        self.found.emit(self.row, t)
 
 
 class Preview(QFrame):
@@ -151,6 +183,31 @@ class Preview(QFrame):
             w.setEnabled(on)
         self.b_clap.setEnabled(on and self.result is not None and self._clap_time() is not None)
 
+    def _find_clap(self, r):
+        """Si la claqueta todavía no se conoce, buscarla en segundo plano y habilitar el botón al encontrarla."""
+        if r.clap_video_time is not None or getattr(r, "_clap_searched", False):
+            self.b_clap.setToolTip("Ir a 1 segundo antes del golpe de claqueta" if r.clap_video_time is not None
+                                   else "No se detectó el golpe de claqueta en este video")
+            return
+        self.b_clap.setToolTip("Buscando la claqueta…")
+        self._finders = [f for f in getattr(self, "_finders", []) if f.isRunning()]
+        f = _ClapFinder(r)
+        f.found.connect(self._clap_found)
+        self._finders.append(f)
+        f.start()
+
+    def _clap_found(self, r, t):
+        r._clap_searched = True
+        if t is not None and r.clap_video_time is None:
+            r.clap_video_time = t
+        if self.result is r:
+            ok = r.clap_video_time is not None
+            self.b_clap.setEnabled(ok)
+            self.b_clap.setToolTip("Ir a 1 segundo antes del golpe de claqueta" if ok
+                                   else "No se detectó el golpe de claqueta en este video")
+            if ok:
+                self.vwave.set_markers([(int(r.clap_video_time * 1000), "claqueta")])
+
     def _clap_time(self) -> Optional[float]:
         r = self.result
         if r is None or not hasattr(r, "video"):
@@ -199,6 +256,7 @@ class Preview(QFrame):
         self.show_rating(r.rating)
         self._set_source(("video", None), 0)
         self._enable(True)
+        self._find_clap(r)
 
     def _fill_slate(self):
         sl = self.result.slate if self.result else None

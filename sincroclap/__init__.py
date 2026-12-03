@@ -4,4 +4,4 @@ Exporta líneas de tiempo FCPXML (Resolve y Final Cut) y XML de Final Cut 7 (Pre
 más un informe con los pares encontrados.
 """
 
-__version__ = "0.8.1"
+__version__ = "0.8.2"
