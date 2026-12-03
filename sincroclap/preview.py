@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 
 class Preview(QFrame):
     slate_edited = Signal(object, str, str, str)     # resultado, escena, plano, toma
+    rating_set = Signal(object, object)               # resultado, "buena" | "revisar" | "no" | None
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -97,12 +98,26 @@ class Preview(QFrame):
         form.addWidget(self.slate_src, 2, 0, 1, 4)
         lay.addLayout(form)
 
+        rate = QHBoxLayout(); rate.setSpacing(6)
+        rate.addWidget(QLabel("Toma"))
+        self.r_btns = {}
+        for key, label, tip in (("buena", "✓ Buena", "Marcar como buena (B)"), ("revisar", "? Revisar", "Marcar para revisar (R)"),
+                                ("no", "✕ No", "Descartar (N)")):
+            b = QPushButton(label); b.setCheckable(True); b.setToolTip(tip); b.setObjectName(f"rate_{key}")
+            b.clicked.connect(lambda _=False, k=key: self._rate(k))
+            self.r_btns[key] = b
+            rate.addWidget(b)
+        rate.addStretch(1)
+        lay.addLayout(rate)
+
         self.player.positionChanged.connect(self._pos)
         self.player.durationChanged.connect(lambda d: self.slider.setRange(0, d))
         self.player.playbackStateChanged.connect(self._state)
         self.player.mediaStatusChanged.connect(self._status)
 
         QShortcut(QKeySequence(Qt.Key_Space), self, activated=self.toggle, context=Qt.WidgetWithChildrenShortcut)
+        for key, k in (("buena", Qt.Key_B), ("revisar", Qt.Key_R), ("no", Qt.Key_N)):
+            QShortcut(QKeySequence(k), self, activated=lambda kk=key: self._rate(kk), context=Qt.WidgetWithChildrenShortcut)
         QShortcut(QKeySequence(Qt.Key_Left), self, activated=lambda: self.step(-1), context=Qt.WidgetWithChildrenShortcut)
         QShortcut(QKeySequence(Qt.Key_Right), self, activated=lambda: self.step(1), context=Qt.WidgetWithChildrenShortcut)
         self._enable(False)
@@ -110,7 +125,7 @@ class Preview(QFrame):
     # ------------------------------------------------------------------ carga
     def _enable(self, on: bool):
         for w in (self.source, self.slider, self.b_prev, self.b_play, self.b_next, self.e_scene, self.e_shot,
-                  self.e_take, self.b_apply):
+                  self.e_take, self.b_apply, *self.r_btns.values()):
             w.setEnabled(on)
         self.b_clap.setEnabled(on and self.result is not None and self._clap_time() is not None)
 
@@ -140,6 +155,7 @@ class Preview(QFrame):
                 self.source.addItem(f"Grabador adicional: {m.name}", ("extra", (m, e.offset)))
         self.source.blockSignals(False)
         self._fill_slate()
+        self.show_rating(r.rating)
         self._set_source(("video", None), 0)
         self._enable(True)
 
@@ -234,6 +250,18 @@ class Preview(QFrame):
         """Suelta el archivo abierto (Windows no deja renombrar un archivo en reproducción)."""
         self.player.stop()
         self.player.setSource(QUrl())
+
+    # ------------------------------------------------------------------ valoración
+    def show_rating(self, rating):
+        for k, b in self.r_btns.items():
+            b.setChecked(k == rating)
+
+    def _rate(self, key):
+        if self.result is None:
+            return
+        new = None if self.result.rating == key else key     # tocar de nuevo la desmarca
+        self.show_rating(new)
+        self.rating_set.emit(self.result, new)
 
     # ------------------------------------------------------------------ edición
     def apply_slate(self):

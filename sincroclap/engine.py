@@ -57,6 +57,7 @@ class SyncResult:
     thumbs: list[tuple[str, bytes]] = field(default_factory=list)
     extras: list[ExtraTrack] = field(default_factory=list)
     slate: Optional[SlateInfo] = None
+    rating: Optional[str] = None      # valoración de la toma: "buena" | "revisar" | "no" | None (sin marcar)
     slate_thumb: Optional[bytes] = None
 
     @property

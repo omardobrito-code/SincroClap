@@ -75,11 +75,16 @@ def _place(group_offset: float, group: AudioGroup, m: MediaInfo, clip_dur: Fract
     return AudioPlacement(media=m, pos=pos, src_in=src_in, dur=dur, source=source)
 
 
+RATING_LABEL = {"buena": "✓ Buena", "revisar": "? Revisar", "no": "✕ No"}
+
+
 def build_layout(results: list[SyncResult], include_unsynced: bool = True, order: str = "captura",
-                 scene_gap: float = 2.0) -> Layout:
+                 scene_gap: float = 2.0, ratings: set | None = None) -> Layout:
     """order: "captura" (sincronizados primero, en el orden de los archivos) o "escena"
     (por escena / plano / toma, con un hueco de `scene_gap` segundos entre escenas)."""
     playable = [r for r in results if r.video.error is None and r.video.has_video and r.video.duration > 0]
+    if ratings is not None:     # filtro por valoración ("sin" = sin marcar)
+        playable = [r for r in playable if (r.rating or "sin") in ratings]
     synced = [r for r in playable if (r.offset is not None and r.audio is not None) or r.method == "sin-sincro"]
     unsynced = [r for r in playable if r not in synced] if include_unsynced else []
     if not synced and not unsynced:
@@ -127,8 +132,13 @@ def build_layout(results: list[SyncResult], include_unsynced: bool = True, order
                 c.markers.append((Fraction(0), f"REVISAR sincro ({int(r.confidence * 100)} %)"))
         else:
             c.markers.append((Fraction(0), "SIN SINCRONIZAR"))
+        tag = []
         if r.slate is not None and not r.slate.empty:
-            c.markers.append((Fraction(0), r.slate.label() + (" (revisar)" if r.slate.review else "")))
+            tag.append(r.slate.label() + (" (revisar)" if r.slate.review else ""))
+        if r.rating:
+            tag.append(RATING_LABEL[r.rating])
+        if tag:
+            c.markers.append((Fraction(0), " · ".join(tag)))
         # Resolve conserva un solo marcador por frame: se unen los textos del mismo instante
         merged: dict[Fraction, list[str]] = {}
         for t, text in c.markers:

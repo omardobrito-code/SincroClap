@@ -38,6 +38,9 @@ QSlider::groove:horizontal { height: 6px; background: #2c2d31; border-radius: 3p
 QSlider::sub-page:horizontal { background: #f2b544; border-radius: 3px; }
 QSlider::handle:horizontal { background: #e9e7e2; width: 14px; margin: -5px 0; border-radius: 7px; }
 QSplitter::handle { background: #17181a; }
+QPushButton#rate_buena:checked { background: #1f4a33; color: #6fd39f; border-color: #6fd39f; }
+QPushButton#rate_revisar:checked { background: #4a3a14; color: #f0c065; border-color: #f0c065; }
+QPushButton#rate_no:checked { background: #4a1f1c; color: #f2a49d; border-color: #f2a49d; }
 QToolTip { background: #2c2d31; color: #e9e7e2; border: 1px solid #4a4b50; padding: 4px; }
 QLabel { color: #e9e7e2; font-size: 13px; }
 QLabel#title { font-size: 22px; font-weight: 700; }
@@ -258,9 +261,9 @@ class MainWindow(QMainWindow):
         self.status = QLabel(""); self.status.setObjectName("hint")
         lay.addWidget(self.status)
 
-        self.table = QTableWidget(0, 10)
+        self.table = QTableWidget(0, 11)
         self.table.setHorizontalHeaderLabels(["Estado", "Video", "Audio", "Método", "Desfase", "Confianza",
-                                              "Escena", "Plano", "Toma", "Fuente"])
+                                              "Escena", "Plano", "Toma", "Fuente", "Valoración"])
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
                                    | QAbstractItemView.AnyKeyPressed)
@@ -271,8 +274,10 @@ class MainWindow(QMainWindow):
         hh.setSectionResizeMode(QHeaderView.ResizeToContents)
         hh.setSectionResizeMode(1, QHeaderView.Stretch)
         hh.setSectionResizeMode(2, QHeaderView.Stretch)
+        hh.moveSection(10, 2)           # la valoración, al lado del nombre del video
         self.preview = Preview()
         self.preview.slate_edited.connect(self.on_preview_slate)
+        self.preview.rating_set.connect(self.set_rating)
         self.table.currentCellChanged.connect(self.on_row_selected)
         split = QSplitter(Qt.Horizontal)
         split.addWidget(self.table)
@@ -284,8 +289,9 @@ class MainWindow(QMainWindow):
 
         end = QHBoxLayout()
         self.summary = QLabel(""); self.summary.setObjectName("hint")
-        self.reexport = QPushButton("Volver a exportar"); self.reexport.setEnabled(False)
-        self.reexport.setToolTip("Corregí Escena / Plano / Toma en la tabla (doble clic) y volvé a generar las líneas de tiempo")
+        self.reexport = QPushButton("Exportar…"); self.reexport.setEnabled(False)
+        self.reexport.setToolTip("Volver a generar las líneas de tiempo con las correcciones,\n"
+                                 "filtrando por valoración (buenas, revisar, no, sin marcar)")
         self.reexport.clicked.connect(self.do_reexport)
         self.rename_btn = QPushButton("Renombrar archivos…"); self.rename_btn.setEnabled(False)
         self.rename_btn.setToolTip("Cambia el nombre de los videos (y sus audios) según escena / plano / toma.\n"
@@ -294,6 +300,7 @@ class MainWindow(QMainWindow):
         self.undo_btn = QPushButton("Deshacer renombrado"); self.undo_btn.setVisible(False)
         self.undo_btn.clicked.connect(self.do_undo)
         self.last_rename_log = None
+        self.last_export = None
         self.open_report = QPushButton("Abrir informe"); self.open_report.setEnabled(False)
         self.open_folder = QPushButton("Abrir carpeta de salida"); self.open_folder.setEnabled(False)
         self.resolve_btn = QPushButton("Instalar script en Resolve")
@@ -446,7 +453,7 @@ class MainWindow(QMainWindow):
                                  + (f" · {n_sl} con escena identificada" if job.settings.read_slate else ""))
         self._status_done(job)
         self.open_report.setEnabled(True); self.open_folder.setEnabled(True)
-        self.reexport.setEnabled(job.settings.read_slate or job.settings.mode == "order")
+        self.reexport.setEnabled(True)
         self.rename_btn.setEnabled(any(r.slate is not None and r.slate.scene and r.slate.take for r in res))
         if job.run.warnings:
             QMessageBox.warning(self, "Aviso", "\n".join(job.run.warnings))
@@ -493,7 +500,36 @@ class MainWindow(QMainWindow):
                 if j == 9 and sl is not None:
                     it.setToolTip("\n".join(f"{k}: {v}" for k, v in sl.detail.items()))
                 self.table.setItem(i, j, it)
+            self.table.setCellWidget(i, 10, self._rating_combo(r))
         self.table.blockSignals(False)
+
+    RATINGS = [(None, "—"), ("buena", "✓ Buena"), ("revisar", "? Revisar"), ("no", "✕ No")]
+    RATING_COLOR = {None: "#9c9a94", "buena": "#6fd39f", "revisar": "#f0c065", "no": "#f2a49d"}
+
+    def _rating_combo(self, r) -> QComboBox:
+        cb = QComboBox()
+        for key, label in self.RATINGS:
+            cb.addItem(label, key)
+        cb.setCurrentIndex([k for k, _ in self.RATINGS].index(r.rating))
+        cb.setStyleSheet(f"QComboBox {{ color: {self.RATING_COLOR[r.rating]}; padding: 2px 6px; }}")
+        cb.setToolTip("Marcá la toma como buena, para revisar o descartada (no).\n"
+                      "Al exportar podés filtrar por valoración.")
+        cb.currentIndexChanged.connect(lambda _i, r=r, cb=cb: self.set_rating(r, cb.currentData()))
+        return cb
+
+    def set_rating(self, r, rating):
+        r.rating = rating
+        if r in self.rows:
+            cb = self.table.cellWidget(self.rows.index(r), 10)
+            if cb is not None and cb.currentData() != rating:
+                cb.blockSignals(True)
+                cb.setCurrentIndex([k for k, _ in self.RATINGS].index(rating))
+                cb.blockSignals(False)
+            if cb is not None:
+                cb.setStyleSheet(f"QComboBox {{ color: {self.RATING_COLOR[rating]}; padding: 2px 6px; }}")
+        if self.preview.result is r:
+            self.preview.show_rating(rating)
+        self.reexport.setText("Exportar… ●")
 
     def _set_slate(self, r, **vals):
         if r.slate is None:
@@ -507,7 +543,7 @@ class MainWindow(QMainWindow):
             self.reexport.setEnabled(True)
             self.rename_btn.setEnabled(any(x.slate is not None and x.slate.scene and x.slate.take
                                            for x in self.job.run.results))
-        self.reexport.setText("Volver a exportar ●")
+        self.reexport.setText("Exportar… ●")
         if r in self.rows:
             row = self.rows.index(r)
             self.table.blockSignals(True)
@@ -593,13 +629,70 @@ class MainWindow(QMainWindow):
     def do_reexport(self):
         if not self.job:
             return
+        dlg = ExportDialog(self, self.job, self.last_export)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        ratings, orders = dlg.choice()
+        self.last_export = (ratings, orders)
         try:
-            export(self.job)
+            export(self.job, ratings=ratings, orders=orders)
         except Exception as e:
             QMessageBox.warning(self, "No se pudo exportar", str(e))
             return
-        self.reexport.setText("Volver a exportar")
+        self.reexport.setText("Exportar…")
         self._status_done(self.job)
+        if not self.job.files:
+            QMessageBox.information(self, "Exportar", "No hay clips con esa valoración: no se generó ninguna línea de tiempo.")
+
+
+class ExportDialog(QDialog):
+    """Elegir qué líneas de tiempo generar y qué tomas incluir según su valoración."""
+
+    def __init__(self, parent, job: JobOutput, last=None):
+        super().__init__(parent)
+        self.setWindowTitle("Exportar líneas de tiempo")
+        self.resize(460, 330)
+        res = job.run.results
+        count = {k: sum((r.rating or "sin") == k for r in res if r.video.error is None) for k in ("buena", "revisar", "no", "sin")}
+        lay = QVBoxLayout(self)
+        t = QLabel("Tomas a incluir"); t.setObjectName("dropTitle"); lay.addWidget(t)
+        prev_r, prev_o = last if last else (None, None)
+        self.cb_r = {}
+        for key, label in (("buena", "✓ Buenas"), ("revisar", "? Para revisar"), ("no", "✕ Descartadas (no)"),
+                           ("sin", "— Sin marcar")):
+            cb = QCheckBox(f"{label}  ({count[key]})")
+            cb.setChecked(key in prev_r if prev_r is not None else key != "no")
+            self.cb_r[key] = cb
+            lay.addWidget(cb)
+        t2 = QLabel("Líneas de tiempo"); t2.setObjectName("dropTitle"); lay.addSpacing(8); lay.addWidget(t2)
+        order_only = job.settings.mode == "order"
+        self.cb_cap = QCheckBox("En el orden en que se grabó")
+        self.cb_esc = QCheckBox("Ordenada por escena / plano / toma")
+        self.cb_cap.setChecked(not order_only and (prev_o is None or "captura" in prev_o))
+        self.cb_cap.setEnabled(not order_only)
+        self.cb_esc.setChecked(prev_o is None or "escena" in prev_o)
+        lay.addWidget(self.cb_cap); lay.addWidget(self.cb_esc)
+        note = QLabel("Si filtrás, los archivos llevan el filtro en el nombre, por ejemplo "
+                      "«… - por escena (buenas).fcpxml», y no reemplazan a las líneas completas.")
+        note.setObjectName("hint"); note.setWordWrap(True)
+        lay.addSpacing(6); lay.addWidget(note); lay.addStretch(1)
+        bb = QDialogButtonBox()
+        ok = bb.addButton("Exportar", QDialogButtonBox.AcceptRole); ok.setObjectName("primary")
+        bb.addButton("Cancelar", QDialogButtonBox.RejectRole)
+        bb.accepted.connect(self._accept); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def choice(self):
+        ratings = {k for k, cb in self.cb_r.items() if cb.isChecked()}
+        orders = {o for o, cb in (("captura", self.cb_cap), ("escena", self.cb_esc)) if cb.isChecked()}
+        return ratings, orders
+
+    def _accept(self):
+        ratings, orders = self.choice()
+        if not ratings or not orders:
+            QMessageBox.information(self, "Exportar", "Elegí al menos un tipo de toma y una línea de tiempo.")
+            return
+        self.accept()
 
 
 class RenameDialog(QDialog):

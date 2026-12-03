@@ -52,8 +52,16 @@ def default_out_dir(video_dir: Path) -> Path:
     return Path(video_dir).parent / f"SincroClap_{stamp}"
 
 
-def export(job: JobOutput) -> JobOutput:
-    """(Re)escribe las líneas de tiempo, el informe y el CSV a partir del análisis."""
+RATING_NAMES = {"buena": "buenas", "revisar": "revisar", "no": "no", "sin": "sin marcar"}
+ALL_RATINGS = {"buena", "revisar", "no", "sin"}
+
+
+def export(job: JobOutput, ratings: Optional[set] = None, orders: Optional[set] = None) -> JobOutput:
+    """(Re)escribe las líneas de tiempo, el informe y el CSV a partir del análisis.
+
+    ratings: valoraciones a incluir (None o todas = sin filtro). Con filtro, los archivos llevan un
+    sufijo, por ejemplo "Rodaje - por escena (buenas).fcpxml", y no pisan las líneas completas.
+    orders: {"captura", "escena"}; None = las que correspondan al análisis."""
     run, o = job.run, job.options
     out_dir = job.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -61,24 +69,33 @@ def export(job: JobOutput) -> JobOutput:
     order_only = job.settings.mode == "order"
     has_slates = any(r.slate is not None and not r.slate.empty for r in run.results)
 
+    if ratings is not None and set(ratings) >= ALL_RATINGS:
+        ratings = None
+    suffix = ""
+    if ratings is not None:
+        suffix = " (" + " + ".join(RATING_NAMES[k] for k in ("buena", "revisar", "no", "sin") if k in ratings) + ")"
+
     variants = []
-    if not order_only:
+    if not order_only and (orders is None or "captura" in orders):
         variants.append(("captura", o.timeline_name, safe))
-    if order_only or (o.by_scene and has_slates):
+    if (order_only or (o.by_scene and has_slates) or (orders and "escena" in orders)) and \
+            (orders is None or "escena" in orders):
         variants.append(("escena", f"{o.timeline_name} - por escena", f"{safe} - por escena"))
 
     files: list[Path] = []
     for order, tl_name, base in variants:
         try:
             if "fcpxml" in o.formats:
-                p = out_dir / f"{base}.fcpxml"
-                write_fcpxml(run.results, p, tl_name, include_unsynced=o.include_unsynced, order=order)
+                p = out_dir / f"{base}{suffix}.fcpxml"
+                write_fcpxml(run.results, p, tl_name + suffix, include_unsynced=o.include_unsynced, order=order,
+                             ratings=ratings)
                 files.append(p)
             if "premiere" in o.formats:
-                p = out_dir / f"{base} (Premiere).xml"
-                write_xmeml(run.results, p, tl_name, include_unsynced=o.include_unsynced, order=order)
+                p = out_dir / f"{base}{suffix} (Premiere).xml"
+                write_xmeml(run.results, p, tl_name + suffix, include_unsynced=o.include_unsynced, order=order,
+                            ratings=ratings)
                 files.append(p)
-        except ValueError:          # no hay clips para exportar
+        except ValueError:          # no hay clips para exportar (p. ej. ninguno con esa valoración)
             pass
     if any(f.suffix == ".fcpxml" for f in files):
         write_script(out_dir)       # copia del script de vínculo para Resolve

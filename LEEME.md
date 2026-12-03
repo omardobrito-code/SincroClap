@@ -1,4 +1,4 @@
-# SincroClap 0.4
+# SincroClap 0.5
 
 Sincronización masiva de audio y video para DaVinci Resolve, Premiere Pro y Final Cut Pro (Windows y macOS).
 
@@ -53,6 +53,17 @@ A la derecha de la tabla hay un reproductor. Hacé clic en una fila y el video s
 - **◀ 1 fr / 1 fr ▶** (o las flechas del teclado): avanza o retrocede de a un cuadro. **Barra espaciadora:** reproducir / pausar.
 - **Fuente:** cambia entre el video con su audio de cámara, cada pista del grabador y los grabadores adicionales, manteniendo el mismo instante de la toma.
 - **Escena / Plano / Toma:** corregilos mientras mirás y tocá **Guardar** (o Enter). También sirve para completar los clips sin claqueta.
+
+## Valorar tomas y exportar filtrado
+
+Cada video tiene, al lado de su nombre, una casilla **Valoración**: ✓ Buena, ? Revisar, ✕ No o sin marcar. También se marca desde el reproductor con los botones **Buena / Revisar / No** o con las teclas **B**, **R** y **N** mientras mirás la toma. Tocar de nuevo el mismo botón la desmarca.
+
+El botón **Exportar…** permite elegir:
+
+- **Tomas a incluir:** buenas, para revisar, descartadas y/o sin marcar (con la cantidad de cada una).
+- **Líneas de tiempo:** en el orden en que se grabó y/o ordenada por escena / plano / toma.
+
+Si filtrás, los archivos llevan el filtro en el nombre, por ejemplo `Rodaje - por escena (buenas).fcpxml`, y no reemplazan a las líneas completas. La valoración también aparece en el marcador de cada clip (`Esc 3 · Plano 2 · Toma 1 · ✓ Buena`), en el informe y en el CSV.
 
 ## Renombrar archivos según la claqueta
 

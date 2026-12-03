@@ -41,8 +41,9 @@ def _pathurl(p: Path) -> str:
 
 
 def write_xmeml(results: list[SyncResult], path: Path, timeline_name: str = "SincroClap",
-                include_unsynced: bool = True, order: str = "captura") -> int:
-    lay = build_layout(results, include_unsynced, order)
+                include_unsynced: bool = True, order: str = "captura",
+                ratings: set | None = None) -> int:
+    lay = build_layout(results, include_unsynced, order, ratings=ratings)
     fd = lay.seq_fd
 
     def fr(x: Fraction) -> int:

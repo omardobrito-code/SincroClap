@@ -47,6 +47,14 @@ def _audio_cell(r: SyncResult) -> str:
     return out
 
 
+def _rating_pill(r: SyncResult) -> str:
+    if not r.rating:
+        return ""
+    cls = {"buena": "ok", "revisar": "revisar", "no": "fallo"}[r.rating]
+    txt = {"buena": "✓ buena", "revisar": "? revisar", "no": "✕ no"}[r.rating]
+    return f' <span class="pill {cls}">{txt}</span>'
+
+
 def _slate_cell(r: SyncResult) -> str:
     sl = r.slate
     if sl is None or sl.empty:
@@ -65,7 +73,7 @@ def write_csv(out: RunOutput, path: Path) -> None:
         w = csv.writer(fh, delimiter=";")
         w.writerow(["estado", "video", "audio", "pistas", "metodo", "desfase_s", "desfase_frames", "fps",
                     "confianza_%", "claqueta_video_s", "golpe_audio_s", "grabadores_extra",
-                    "escena", "plano", "toma", "fuente_escena", "lecturas_escena", "notas"])
+                    "escena", "plano", "toma", "fuente_escena", "lecturas_escena", "valoracion", "notas"])
         for r in out.results:
             w.writerow([
                 STATUS_LABEL[r.status], r.video.name, r.audio.name if r.audio else "",
@@ -81,6 +89,7 @@ def write_csv(out: RunOutput, path: Path) -> None:
                 (r.slate.scene or "") if r.slate else "", (r.slate.shot or "") if r.slate else "",
                 (r.slate.take or "") if r.slate else "", r.slate.source if r.slate else "",
                 " | ".join(f"{k}: {v}" for k, v in r.slate.detail.items()) if r.slate else "",
+                {"buena": "Buena", "revisar": "Revisar", "no": "No"}.get(r.rating or "", ""),
                 " ".join(r.notes),
             ])
 
@@ -109,7 +118,7 @@ def write_html(out: RunOutput, path: Path, video_dir: Path, audio_dir, mode: str
         rows.append(f"""
 <tr class="st-{r.status}">
   <td><span class="pill {r.status}">{STATUS_LABEL[r.status]}</span></td>
-  <td class="file">{html.escape(r.video.name)}<small>{float(r.video.fps or 0):.3f} fps · {float(r.video.duration):.1f} s{' · con audio' if r.video.has_audio else ' · mudo'}</small></td>
+  <td class="file">{html.escape(r.video.name)}{_rating_pill(r)}<small>{float(r.video.fps or 0):.3f} fps · {float(r.video.duration):.1f} s{' · con audio' if r.video.has_audio else ' · mudo'}</small></td>
   <td class="file">{_audio_cell(r)}</td>
   <td>{METHOD_LABEL.get(r.method, r.method)}</td>
   <td class="num">{_fmt_offset(r)}<small>{_fmt_frames(r)} frames</small></td>
