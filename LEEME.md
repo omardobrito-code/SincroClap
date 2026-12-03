@@ -1,4 +1,4 @@
-# SincroClap 0.2
+# SincroClap 0.3
 
 Sincronización masiva de audio y video para DaVinci Resolve, Premiere Pro y Final Cut Pro (Windows y macOS).
 
@@ -24,6 +24,22 @@ La app analiza una carpeta de videos y una de audios del grabador, encuentra qu�
 - **Grabadores adicionales** (por ejemplo, corbateros con grabadora propia, aunque tengan otro reloj o un archivo largo de todo el día): después de sincronizar cada toma, la app busca otros grabadores que hayan registrado la misma escena comparándolos con el audio principal. Funciona también en tomas sincronizadas por claqueta. Se confirman comparando la toma en varios tramos, para no confundir dos golpes de claqueta parecidos.
 
 Orden de las pistas debajo de cada video: audio de cámara, pistas del grabador principal (micrófonos primero, mezcla LR al final) y después los grabadores adicionales.
+
+## Orden por escena / plano / toma
+
+Además de la línea de tiempo sincronizada (en el orden en que se grabó), SincroClap puede crear una segunda línea de tiempo **ordenada por escena, plano y toma**, con un hueco de 2 segundos entre escenas y un marcador en cada clip (por ejemplo, `Esc 3 · Plano 2 · Toma 1`).
+
+Para identificar cada toma usa, en este orden:
+
+1. **La claqueta:** lee la pizarra en los frames alrededor del golpe (casilleros ESCENA / PLANO / TOMA, o SCENE / SHOT / TAKE). Funciona con letra impresa y con letra a mano clara.
+2. **La voz:** si la pizarra no se lee, escucha al asistente que canta la claqueta ("escena tres, plano dos, toma uno"). Usa el audio del grabador si está sincronizado, que suele ser más limpio, o el de cámara.
+3. **Los metadatos del grabador** (escena y toma cargadas en el Zoom, Sound Devices, etc.) y **el nombre del archivo** (por ejemplo `E3_P2_T1.mov`).
+
+Si la claqueta y la voz no coinciden, la toma se marca para revisar. Todo funciona sin conexión a internet.
+
+**Corregir a mano:** en la tabla de resultados, las columnas Escena, Plano y Toma se editan con doble clic. Después tocá **Volver a exportar** y se regeneran las líneas de tiempo y el informe.
+
+**Sin sincronizar:** el modo *Solo ordenar por escena / plano / toma* trabaja solo con la carpeta de video (clips que ya tienen su audio) y entrega únicamente la línea de tiempo ordenada.
 
 ## Instalación
 
@@ -72,6 +88,7 @@ En la línea de tiempo, cada video queda con su audio de cámara y, debajo, cada
 |---|---|
 | `Sincro <carpeta>.fcpxml` | Línea de tiempo para DaVinci Resolve y Final Cut Pro |
 | `Sincro <carpeta> (Premiere).xml` | Línea de tiempo para Premiere Pro (XML de Final Cut 7; también la leen Resolve y otros editores) |
+| `… - por escena.fcpxml` / `… - por escena (Premiere).xml` | Las mismas tomas ordenadas por escena / plano / toma |
 | `informe_sincro.html` | Informe visual con miniaturas del cierre de claqueta |
 | `informe_sincro.csv` | Los mismos datos para Excel o planillas |
 

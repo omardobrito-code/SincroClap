@@ -26,4 +26,9 @@ if not exist ".venv\Scripts\python.exe" (
   )
 )
 
+if not exist "modelos\vosk-es" (
+  echo Descargando el modelo de voz en espanol ^(40 MB, solo la primera vez^)...
+  powershell -NoProfile -Command "New-Item -ItemType Directory -Force modelos | Out-Null; Invoke-WebRequest https://alphacephei.com/vosk/models/vosk-model-small-es-0.42.zip -OutFile modelos\vosk.zip; Expand-Archive modelos\vosk.zip -DestinationPath modelos -Force; Rename-Item modelos\vosk-model-small-es-0.42 vosk-es; Remove-Item modelos\vosk.zip"
+)
+
 start "" ".venv\Scripts\pythonw.exe" SincroClap.py

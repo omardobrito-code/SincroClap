@@ -42,6 +42,7 @@ class ClipPlacement:
     dur: Fraction
     audio: list[AudioPlacement] = field(default_factory=list)
     markers: list[tuple[Fraction, str]] = field(default_factory=list)   # (s desde inicio del clip, texto)
+    gap_before: Fraction = Fraction(0)     # hueco antes del clip (separación entre escenas)
 
     @property
     def synced(self) -> bool:
@@ -74,27 +75,42 @@ def _place(group_offset: float, group: AudioGroup, m: MediaInfo, clip_dur: Fract
     return AudioPlacement(media=m, pos=pos, src_in=src_in, dur=dur, source=source)
 
 
-def build_layout(results: list[SyncResult], include_unsynced: bool = True) -> Layout:
+def build_layout(results: list[SyncResult], include_unsynced: bool = True, order: str = "captura",
+                 scene_gap: float = 2.0) -> Layout:
+    """order: "captura" (sincronizados primero, en el orden de los archivos) o "escena"
+    (por escena / plano / toma, con un hueco de `scene_gap` segundos entre escenas)."""
     playable = [r for r in results if r.video.error is None and r.video.has_video and r.video.duration > 0]
-    synced = [r for r in playable if r.offset is not None and r.audio is not None]
+    synced = [r for r in playable if (r.offset is not None and r.audio is not None) or r.method == "sin-sincro"]
     unsynced = [r for r in playable if r not in synced] if include_unsynced else []
     if not synced and not unsynced:
         raise ValueError("No hay clips para exportar.")
 
     ref = synced or unsynced
+    ordered = synced + unsynced
+    if order == "escena":
+        pos = {id(r): i for i, r in enumerate(ordered)}
+        ordered = sorted(ordered, key=lambda r: (r.slate.sort_key() if r.slate else (True,), pos[id(r)]))
     seq_fd = Counter(frame_duration_for(r.video.fps) for r in ref).most_common(1)[0][0]
     first = next(r.video for r in ref if frame_duration_for(r.video.fps) == seq_fd)
 
     clips: list[ClipPlacement] = []
     cursor = Fraction(0)
-    for r in synced + unsynced:
+    gap = floor_to(Fraction(scene_gap).limit_denominator(1000), seq_fd) if order == "escena" else Fraction(0)
+    prev_scene = None
+    for r in ordered:
         v = r.video
         vfd = frame_duration_for(v.fps)
         dur = floor_to(floor_to(v.duration, vfd), seq_fd)
         if dur <= 0:
             continue
-        c = ClipPlacement(result=r, video=v, vfd=vfd, start=cursor, dur=dur)
-        if c.synced:
+        scene = (r.slate.scene if r.slate and r.slate.scene else None) if order == "escena" else None
+        gap_before = gap if (clips and gap and scene != prev_scene) else Fraction(0)
+        prev_scene = scene
+        cursor += gap_before
+        c = ClipPlacement(result=r, video=v, vfd=vfd, start=cursor, dur=dur, gap_before=gap_before)
+        if r.method == "sin-sincro":
+            pass
+        elif c.synced:
             for m in r.audio.members:
                 p = _place(r.offset, r.audio, m, dur, vfd, "principal")
                 if p:
@@ -111,6 +127,13 @@ def build_layout(results: list[SyncResult], include_unsynced: bool = True) -> La
                 c.markers.append((Fraction(0), f"REVISAR sincro ({int(r.confidence * 100)} %)"))
         else:
             c.markers.append((Fraction(0), "SIN SINCRONIZAR"))
+        if r.slate is not None and not r.slate.empty:
+            c.markers.append((Fraction(0), r.slate.label() + (" (revisar)" if r.slate.review else "")))
+        # Resolve conserva un solo marcador por frame: se unen los textos del mismo instante
+        merged: dict[Fraction, list[str]] = {}
+        for t, text in c.markers:
+            merged.setdefault(t, []).append(text)
+        c.markers = sorted((t, " | ".join(reversed(txts))) for t, txts in merged.items())
         clips.append(c)
         cursor += dur
     return Layout(seq_fd=seq_fd, width=first.width or 1920, height=first.height or 1080, clips=clips,

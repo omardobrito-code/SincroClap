@@ -15,6 +15,7 @@ METHOD_LABEL = {
     "clap": "Claqueta (imagen)",
     "clap-audio": "Claqueta (audio cámara)",
     "none": "—",
+    "sin-sincro": "Sin sincronizar (audio propio)",
     "error": "Error de lectura",
 }
 STATUS_LABEL = {"ok": "OK", "revisar": "Revisar", "fallo": "Sin sincronizar"}
@@ -46,11 +47,25 @@ def _audio_cell(r: SyncResult) -> str:
     return out
 
 
+def _slate_cell(r: SyncResult) -> str:
+    sl = r.slate
+    if sl is None or sl.empty:
+        return '<td class="slate"><span class="mute">no identificado</span></td>'
+    vals = "".join(f'<div><span class="k">{k}</span> <b>{html.escape(v)}</b></div>'
+                   for k, v in (("Esc", sl.scene), ("Plano", sl.shot), ("Toma", sl.take)) if v)
+    det = "".join(f"<small>{html.escape(k)}: {html.escape(str(v))}</small>" for k, v in sl.detail.items())
+    flag = '<span class="pill revisar">revisar</span>' if sl.review else ''
+    img = (f'<img class="slthumb" src="data:image/jpeg;base64,{base64.b64encode(r.slate_thumb).decode()}" alt="claqueta">'
+           if r.slate_thumb else '')
+    return f'<td class="slate">{vals}<small>Fuente: {html.escape(sl.source)}</small>{det}{flag}{img}</td>'
+
+
 def write_csv(out: RunOutput, path: Path) -> None:
     with open(path, "w", newline="", encoding="utf-8-sig") as fh:  # utf-8-sig: Excel lo abre bien
         w = csv.writer(fh, delimiter=";")
         w.writerow(["estado", "video", "audio", "pistas", "metodo", "desfase_s", "desfase_frames", "fps",
-                    "confianza_%", "claqueta_video_s", "golpe_audio_s", "grabadores_extra", "notas"])
+                    "confianza_%", "claqueta_video_s", "golpe_audio_s", "grabadores_extra",
+                    "escena", "plano", "toma", "fuente_escena", "lecturas_escena", "notas"])
         for r in out.results:
             w.writerow([
                 STATUS_LABEL[r.status], r.video.name, r.audio.name if r.audio else "",
@@ -63,11 +78,14 @@ def write_csv(out: RunOutput, path: Path) -> None:
                 f"{r.clap_video_time:.4f}".replace(".", ",") if r.clap_video_time is not None else "",
                 f"{r.clap_audio_time:.4f}".replace(".", ",") if r.clap_audio_time is not None else "",
                 " | ".join(f"{e.audio.name} ({e.offset:+.4f} s)".replace(".", ",") for e in r.extras),
+                (r.slate.scene or "") if r.slate else "", (r.slate.shot or "") if r.slate else "",
+                (r.slate.take or "") if r.slate else "", r.slate.source if r.slate else "",
+                " | ".join(f"{k}: {v}" for k, v in r.slate.detail.items()) if r.slate else "",
                 " ".join(r.notes),
             ])
 
 
-def write_html(out: RunOutput, path: Path, video_dir: Path, audio_dir: Path, mode: str,
+def write_html(out: RunOutput, path: Path, video_dir: Path, audio_dir, mode: str,
                outputs: list[str] | None) -> None:
     res = out.results
     n_ok = sum(r.status == "ok" for r in res)
@@ -75,7 +93,10 @@ def write_html(out: RunOutput, path: Path, video_dir: Path, audio_dir: Path, mod
     n_fail = sum(r.status == "fallo" for r in res)
     n_wf = sum(r.method == "waveform" and r.offset is not None for r in res)
     n_clap = sum(r.method.startswith("clap") and r.offset is not None for r in res)
-    mode_label = {"auto": "Automático", "waveform": "Solo forma de onda", "clap": "Solo claqueta"}.get(mode, mode)
+    mode_label = {"auto": "Automático", "waveform": "Solo forma de onda", "clap": "Solo claqueta",
+                  "order": "Solo ordenar por escena / plano / toma"}.get(mode, mode)
+    show_slate = any(r.slate is not None for r in res) or mode == "order"
+    n_slate = sum(r.slate is not None and not r.slate.empty for r in res)
 
     rows = []
     order = {"revisar": 0, "fallo": 1, "ok": 2}
@@ -93,6 +114,7 @@ def write_html(out: RunOutput, path: Path, video_dir: Path, audio_dir: Path, mod
   <td>{METHOD_LABEL.get(r.method, r.method)}</td>
   <td class="num">{_fmt_offset(r)}<small>{_fmt_frames(r)} frames</small></td>
   <td class="num"><div class="bar"><i style="width:{conf}%"></i></div>{conf} %</td>
+  {_slate_cell(r) if show_slate else ''}
   <td class="notes">{html.escape(' '.join(r.notes)) or ''}{f'<div class="thumbs">{thumbs}</div>' if thumbs else ''}</td>
 </tr>""")
 
@@ -134,6 +156,8 @@ td small {{ display:block; color:var(--mute); font-size:12px }}
 .bar {{ width:70px; height:6px; border-radius:3px; background:var(--line); margin:6px 0 4px; overflow:hidden }}
 .bar i {{ display:block; height:100%; background:var(--acc) }}
 .extra {{ margin-top:6px }}
+.slate {{ min-width:150px; font-size:13px }} .slate .k {{ color:var(--mute); display:inline-block; width:44px }}
+.slate .mute {{ color:var(--mute) }} .slthumb {{ width:150px; border-radius:4px; margin-top:6px; display:block; border:1px solid var(--line) }}
 .notes {{ color:var(--mute); font-size:13px; min-width:340px; max-width:460px }}
 .thumbs {{ display:flex; gap:6px; margin-top:8px; flex-wrap:wrap }}
 figure {{ margin:0 }} figure img {{ width:108px; border-radius:4px; display:block; border:1px solid var(--line) }}
@@ -149,16 +173,18 @@ code {{ font-family:ui-monospace,Menlo,Consolas,monospace; font-size:13px }}
   <div class="card ok"><b>{n_ok}</b><span>sincronizados OK</span></div>
   <div class="card rev"><b>{n_rev}</b><span>para revisar</span></div>
   <div class="card bad"><b>{n_fail}</b><span>sin sincronizar</span></div>
-  <div class="card"><b>{n_wf} / {n_clap}</b><span>por forma de onda / por claqueta</span></div>
+  {'' if mode == 'order' else f'<div class="card"><b>{n_wf} / {n_clap}</b><span>por forma de onda / por claqueta</span></div>'}
+  {f'<div class="card"><b>{n_slate}</b><span>con escena / plano / toma identificados</span></div>' if show_slate else ''}
 </div>
 <div class="info">
   <div><strong>Videos:</strong> <code>{html.escape(str(video_dir))}</code></div>
-  <div><strong>Audios:</strong> <code>{html.escape(str(audio_dir))}</code></div>
-  <div style="margin-top:6px">{html.escape(clock)}</div>
+  {f'<div><strong>Audios:</strong> <code>{html.escape(str(audio_dir))}</code></div>' if audio_dir and mode != 'order' else ''}
+  {'' if mode == 'order' else f'<div style="margin-top:6px">{html.escape(clock)}</div>'}
+  {''.join(f'<div style="margin-top:6px;color:var(--rev)">⚠ {html.escape(w)}</div>' for w in out.warnings)}
   {f'<div style="margin-top:6px"><strong>Líneas de tiempo:</strong> ' + ', '.join(f'<code>{html.escape(o)}</code>' for o in outputs) + '</div>' if outputs else ''}
 </div>
 <div class="tablewrap"><table>
-<thead><tr><th>Estado</th><th>Video</th><th>Audio</th><th>Método</th><th>Desfase</th><th>Confianza</th><th>Notas</th></tr></thead>
+<thead><tr><th>Estado</th><th>Video</th><th>Audio</th><th>Método</th><th>Desfase</th><th>Confianza</th>{'<th>Escena / plano / toma</th>' if show_slate else ''}<th>Notas</th></tr></thead>
 <tbody>{''.join(rows)}</tbody></table></div>
 <p class="sub" style="margin-top:8px">Desfase: segundo del audio externo que coincide con el primer frame del video (negativo = el video arrancó antes que el grabador).</p>
 {f'<h2>Audios sin usar ({len(out.unused_audio)})</h2><ul class="file">{unused}</ul>' if unused else ''}

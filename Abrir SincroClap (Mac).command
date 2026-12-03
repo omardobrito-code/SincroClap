@@ -14,4 +14,11 @@ if [ ! -x ".venv/bin/python" ]; then
   .venv/bin/python -m pip install -r requirements.txt || { echo "Falló la instalación"; read -n 1; exit 1; }
 fi
 
+if [ ! -d "modelos/vosk-es" ]; then
+  echo "Descargando el modelo de voz en español (40 MB, solo la primera vez)..."
+  mkdir -p modelos
+  curl -L -o modelos/vosk.zip https://alphacephei.com/vosk/models/vosk-model-small-es-0.42.zip \
+    && unzip -q modelos/vosk.zip -d modelos && mv modelos/vosk-model-small-es-0.42 modelos/vosk-es && rm modelos/vosk.zip
+fi
+
 .venv/bin/python SincroClap.py

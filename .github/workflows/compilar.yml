@@ -33,12 +33,29 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
+      - name: Descargar modelo de voz en español (Vosk)
+        shell: bash
+        run: |
+          mkdir -p modelos
+          curl -L --retry 3 -o modelos/vosk.zip https://alphacephei.com/vosk/models/vosk-model-small-es-0.42.zip
+          unzip -q modelos/vosk.zip -d modelos
+          mv modelos/vosk-model-small-es-0.42 modelos/vosk-es
+          rm modelos/vosk.zip
+          ls modelos/vosk-es
+
+      - name: Prueba de reconocimiento de voz
+        continue-on-error: true
+        shell: bash
+        run: python tests/prueba_voz.py
+
       - name: Compilar (Windows)
         if: runner.os == 'Windows'
         run: >
           pyinstaller --noconfirm --onefile --windowed --name SincroClap
           --icon recursos/logo.ico --add-data "sincroclap/logo.png:sincroclap"
-          --collect-all av --exclude-module tkinter SincroClap.py
+          --add-data "modelos/vosk-es:vosk-es"
+          --collect-all av --collect-all rapidocr_onnxruntime --collect-all vosk
+          --exclude-module tkinter SincroClap.py
 
       - name: Compilar (Mac)
         if: runner.os == 'macOS'
@@ -46,7 +63,9 @@ jobs:
           pyinstaller --noconfirm --windowed --name SincroClap
           --osx-bundle-identifier ar.edu.eter.sincroclap
           --icon recursos/logo.icns --add-data "sincroclap/logo.png:sincroclap"
-          --collect-all av --exclude-module tkinter SincroClap.py
+          --add-data "modelos/vosk-es:vosk-es"
+          --collect-all av --collect-all rapidocr_onnxruntime --collect-all vosk
+          --exclude-module tkinter SincroClap.py
 
       - name: Autochequeo del ejecutable (Windows)
         if: runner.os == 'Windows'

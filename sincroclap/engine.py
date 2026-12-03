@@ -11,6 +11,8 @@ import numpy as np
 
 from . import clapper, waveform
 from .groups import AudioGroup, group_audio
+from . import slate as slate_mod
+from .slate import SlateInfo
 from .media import MediaInfo, encode_jpeg, grab_frame_rgb, load_audio, probe, scan_folder
 
 ProgressFn = Callable[[float, str], None]
@@ -18,7 +20,7 @@ ProgressFn = Callable[[float, str], None]
 
 @dataclass
 class Settings:
-    mode: str = "auto"                 # "auto" | "waveform" | "clap"
+    mode: str = "auto"                 # "auto" | "waveform" | "clap" | "order" (solo ordenar, sin sincronizar)
     wf_accept_ratio: float = 1.6       # pico/2.º pico mínimo para aceptar forma de onda
     wf_ok_ratio: float = 2.5           # a partir de acá se marca OK (si no, "Revisar")
     wf_strong_ratio: float = 5.0       # coincidencia tan clara que no hace falta probar más audios
@@ -31,6 +33,7 @@ class Settings:
     extra_recorders: bool = True       # buscar otros grabadores (p. ej. corbateros) para cada toma
     extra_candidates: int = 8          # grabadores a probar por toma en esa búsqueda
     extra_accept_ratio: float = 2.5    # relación de pico mínima para sumar un grabador extra
+    read_slate: bool = True            # leer escena/plano/toma (claqueta, voz, metadatos, nombre)
 
 
 @dataclass
@@ -53,6 +56,8 @@ class SyncResult:
     clap_audio_time: Optional[float] = None
     thumbs: list[tuple[str, bytes]] = field(default_factory=list)
     extras: list[ExtraTrack] = field(default_factory=list)
+    slate: Optional[SlateInfo] = None
+    slate_thumb: Optional[bytes] = None
 
     @property
     def offset_frames(self) -> Optional[float]:
@@ -67,6 +72,7 @@ class RunOutput:
     audios: list[AudioGroup]
     clock_offset: Optional[float]
     unused_audio: list[AudioGroup]
+    warnings: list[str] = field(default_factory=list)
 
 
 class Engine:
@@ -129,15 +135,16 @@ class Engine:
             raise InterruptedError("Proceso cancelado")
 
     # ------------------------------------------------------------------ ejecución
-    def run(self, video_dir: Path, audio_dir: Path) -> RunOutput:
+    def run(self, video_dir: Path, audio_dir: Optional[Path]) -> RunOutput:
         self.progress(0.0, "Buscando archivos…")
+        order_only = self.s.mode == "order"
         vfiles = scan_folder(Path(video_dir), "video")
-        afiles = scan_folder(Path(audio_dir), "audio")
+        afiles = scan_folder(Path(audio_dir), "audio") if (audio_dir and not order_only) else []
         # Si la carpeta de audio es la misma que la de video, no tomar los videos como audio
         afiles = [a for a in afiles if a not in set(vfiles)]
         if not vfiles:
             raise ValueError("No se encontraron videos en la carpeta indicada.")
-        if not afiles:
+        if not afiles and not order_only:
             raise ValueError("No se encontraron archivos de audio en la carpeta indicada.")
 
         total = len(vfiles) + len(afiles)
@@ -163,6 +170,16 @@ class Engine:
 
         clock_offsets: list[float] = []
         pending = [r for r in results if r.video.error is None]
+        warnings: list[str] = []
+
+        if order_only:
+            for r in pending:
+                r.method, r.status = "sin-sincro", "ok"
+                if not r.video.has_audio:
+                    r.notes.append("El video no tiene audio propio.")
+            self._slate_pass(results, warnings, 0.10, 0.97)
+            self.progress(1.0, "Listo")
+            return RunOutput(results=results, audios=[], clock_offset=None, unused_audio=[], warnings=warnings)
 
         # ---------- Pasada 1: forma de onda
         if self.s.mode in ("auto", "waveform"):
@@ -183,7 +200,7 @@ class Engine:
             used = {r.audio.path for r in results if r.audio is not None}
             for i, r in enumerate(todo):
                 self._check_cancel()
-                self.progress(0.55 + 0.30 * i / max(1, len(todo)), f"Claqueta: {r.video.name}")
+                self.progress(0.55 + 0.25 * i / max(1, len(todo)), f"Claqueta: {r.video.name}")
                 self._sync_clap(r, audios, clock, used)
                 if r.audio is not None:
                     used.add(r.audio.path)
@@ -193,15 +210,19 @@ class Engine:
             synced = [r for r in results if r.offset is not None and r.audio is not None]
             for i, r in enumerate(synced):
                 self._check_cancel()
-                self.progress(0.85 + 0.12 * i / max(1, len(synced)), f"Otros grabadores: {r.video.name}")
+                self.progress(0.80 + 0.07 * i / max(1, len(synced)), f"Otros grabadores: {r.video.name}")
                 self._find_extras(r, audios)
+
+        # ---------- Pasada 4: escena / plano / toma
+        if self.s.read_slate:
+            self._slate_pass(results, warnings, 0.87, 0.97)
 
         self.progress(0.97, "Preparando resultados…")
         used_paths = {r.audio.path for r in results if r.audio is not None and r.offset is not None}
         used_paths |= {e.audio.path for r in results for e in r.extras}
         unused = [a for a in audios if a.path not in used_paths]
         self.progress(1.0, "Listo")
-        return RunOutput(results=results, audios=audios, clock_offset=clock, unused_audio=unused)
+        return RunOutput(results=results, audios=audios, clock_offset=clock, unused_audio=unused, warnings=warnings)
 
     # ------------------------------------------------------------------ forma de onda
     def _expected_d(self, v: MediaInfo, a: AudioGroup, clock: Optional[float]) -> Optional[float]:
@@ -392,23 +413,107 @@ class Engine:
         del contenido (diálogo, ambiente) no."""
         sr = waveform.SR
         n = seg.size
-        k = 3 if n >= 12 * sr else 2 if n >= 6 * sr else 1
+        k = 4 if n >= 16 * sr else 3 if n >= 9 * sr else 2 if n >= 6 * sr else 1
         if k == 1:
             return True
         size = n // k
-        good = 0
+        rms_all = float(np.sqrt(np.mean(seg ** 2))) + 1e-12
+        counted = good = 0
         for i in range(k):
             piece = seg[i * size:(i + 1) * size]
+            if float(np.sqrt(np.mean(piece ** 2))) < 0.15 * rms_all:
+                continue                       # tramo casi en silencio: no aporta
             a = int(max(0.0, offset + i * size / sr - 2.0) * sr)
             b = int(min(other.size, (offset + (i + 1) * size / sr + 2.0) * sr))
             if b - a < piece.size // 2:
                 continue
+            counted += 1
             res = waveform.correlate(piece, other[a:b])
-            if res is None:
-                continue
-            if res.ratio >= 1.8 and abs(a / sr + res.offset - (offset + i * size / sr)) <= tol:
+            if res is not None and res.ratio >= 1.8 and abs(a / sr + res.offset - (offset + i * size / sr)) <= tol:
                 good += 1
-        return good >= k - (1 if k == 3 else 0)
+        # Todos los tramos con sonido tienen que dar el mismo desfase
+        return counted >= 2 and good == counted
+
+    # ------------------------------------------------------------------ escena / plano / toma
+    def _slate_pass(self, results: list[SyncResult], warnings: list[str], p0: float, p1: float):
+        todo = [r for r in results if r.video.error is None and r.video.has_video]
+        if not todo:
+            return
+        self.progress(p0, "Cargando lectura de claqueta y voz…")
+        ocr = asr = None
+        try:
+            ocr = slate_mod.SlateOCR()
+        except Exception as e:
+            warnings.append(f"Lectura de claqueta no disponible ({e}).")
+        try:
+            asr = slate_mod.SlateASR()
+        except Exception as e:
+            warnings.append(f"Reconocimiento de voz no disponible ({e}).")
+        for i, r in enumerate(todo):
+            self._check_cancel()
+            self.progress(p0 + (p1 - p0) * i / len(todo), f"Escena/plano/toma: {r.video.name}")
+            try:
+                self._read_slate(r, ocr, asr)
+            except InterruptedError:
+                raise
+            except Exception as e:
+                r.notes.append(f"No se pudo leer escena/plano/toma: {e}")
+
+    def _read_slate(self, r: SyncResult, ocr, asr):
+        v = r.video
+        vdur = float(v.duration)
+        clap_t = r.clap_video_time
+        if clap_t is None:
+            try:
+                vc = clapper.detect_clap_video(v.path, self.s.clap_search_seconds, duration=vdur)
+                if vc is not None and vc.confidence >= 0.15:
+                    clap_t = vc.time
+            except Exception:
+                pass
+
+        # Claqueta: frames en los que la pizarra está a la vista (antes y justo después del golpe)
+        ocr_info = None
+        if ocr is not None:
+            if clap_t is not None:
+                times = [clap_t + d for d in (-1.0, -0.5, -0.15, 0.1)]
+            else:
+                times = [t for t in (0.5, 1.5, 3.0, 5.0, 8.0) if t < vdur]
+            frames, rgb_mid = [], None
+            for k, t in enumerate(t for t in times if 0 <= t < vdur):
+                img = grab_frame_rgb(v.path, t, width=1280)
+                if img is None:
+                    continue
+                frames.append(np.ascontiguousarray(img[:, :, ::-1]))   # RGB -> BGR
+                if rgb_mid is None or k == 1:
+                    rgb_mid = img
+            if frames:
+                ocr_info = ocr.read(frames)
+                if ocr_info is not None and rgb_mid is not None:
+                    small = rgb_mid[::4, ::4] if rgb_mid.shape[1] >= 1280 else rgb_mid
+                    r.slate_thumb = encode_jpeg(np.ascontiguousarray(small))
+
+        # Voz: se usa el audio del grabador si está sincronizado (más limpio), si no el de cámara
+        voice_info = None
+        if asr is not None:
+            w0 = max(0.0, (clap_t - 12.0) if clap_t is not None else 0.0)
+            w1 = min(vdur, (clap_t + 1.5) if clap_t is not None else 20.0)
+            sr = slate_mod.SlateASR.SR
+            seg = None
+            if r.audio is not None and r.offset is not None:
+                a0 = max(0.0, r.offset + w0)
+                seg = self._mix(r.audio, lambda m: load_audio(m.path, sr=sr, start=a0, max_seconds=w1 - w0))
+            elif v.has_audio:
+                seg = load_audio(v.path, sr=sr, start=w0, max_seconds=w1 - w0)
+            if seg is not None and seg.size:
+                voice_info = asr.read(seg)
+
+        meta = slate_mod.from_recorder_metadata(r.audio.main.path) if r.audio is not None else None
+        name = slate_mod.from_filename(v.path.stem)
+        if name is None and r.audio is not None:
+            name = slate_mod.from_filename(r.audio.main.path.stem)
+        r.slate = slate_mod.merge(ocr_info, voice_info, meta, name)
+        if r.slate is not None and r.slate.review:
+            r.notes.append("Claqueta y voz no coinciden en escena/plano/toma: revisar.")
 
     # ------------------------------------------------------------------ miniaturas
     def _thumbs(self, v: MediaInfo, vc: clapper.ClapVideo, chosen: Optional[float] = None) -> list[tuple[str, bytes]]:

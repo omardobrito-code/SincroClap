@@ -30,9 +30,9 @@ def _tc_format(v: MediaInfo) -> str:
 
 
 def write_fcpxml(results: list[SyncResult], path: Path, timeline_name: str = "SincroClap",
-                 include_unsynced: bool = True) -> int:
+                 include_unsynced: bool = True, order: str = "captura") -> int:
     """Escribe el FCPXML. Devuelve la cantidad de clips sincronizados incluidos."""
-    lay = build_layout(results, include_unsynced)
+    lay = build_layout(results, include_unsynced, order)
     seq_fd = lay.seq_fd
 
     root = ET.Element("fcpxml", version="1.9")
@@ -82,6 +82,9 @@ def write_fcpxml(results: list[SyncResult], path: Path, timeline_name: str = "Si
 
     for c in lay.clips:
         v = c.video
+        if c.gap_before:
+            ET.SubElement(spine, "gap", name="Separación de escena", offset=_t(c.start - c.gap_before),
+                          duration=_t(c.gap_before), start="0s")
         clip = ET.SubElement(spine, "asset-clip", ref=asset_id(v, True), name=v.path.stem, offset=_t(c.start),
                              duration=_t(c.dur), start=_t(v.tc_start), format=fmt_id(c.vfd, v.width, v.height),
                              tcFormat=_tc_format(v))

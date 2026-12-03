@@ -17,10 +17,12 @@ from PySide6.QtWidgets import (
 from . import __version__
 from .engine import Settings
 from . import resolve_script
-from .pipeline import JobOutput, default_out_dir, run_job
+from .pipeline import JobOutput, default_out_dir, export, run_job
+from .slate import SlateInfo
 from .report import METHOD_LABEL, STATUS_LABEL
 
 MODES = [("auto", "Automático: forma de onda y, si falla, claqueta"),
+         ("order", "Solo ordenar por escena / plano / toma (videos con audio propio, sin sincronizar)"),
          ("waveform", "Solo forma de onda (videos con audio)"),
          ("clap", "Solo claqueta")]
 
@@ -112,19 +114,20 @@ class Worker(QThread):
     done = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, video, audio, out, settings, name, include_unsynced, formats):
+    def __init__(self, video, audio, out, settings, name, include_unsynced, formats, by_scene):
         super().__init__()
-        self.args = (video, audio, out, settings, name, include_unsynced, formats)
+        self.args = (video, audio, out, settings, name, include_unsynced, formats, by_scene)
         self._cancel = False
 
     def cancel(self):
         self._cancel = True
 
     def run(self):
-        video, audio, out, settings, name, inc, formats = self.args
+        video, audio, out, settings, name, inc, formats, by_scene = self.args
         try:
             job = run_job(video, audio, out, settings, lambda f, m: self.progress.emit(f, m),
-                          lambda: self._cancel, timeline_name=name, include_unsynced=inc, formats=formats)
+                          lambda: self._cancel, timeline_name=name, include_unsynced=inc, formats=formats,
+                          by_scene=by_scene)
             self.done.emit(job)
         except InterruptedError:
             self.failed.emit("Proceso cancelado.")
@@ -212,6 +215,12 @@ class MainWindow(QMainWindow):
             cb.setChecked(True); mt_row.addWidget(cb)
         mt_row.addStretch(1)
         grid.addLayout(mt_row, 5, 1, 1, 3)
+
+        grid.addWidget(QLabel("Escenas"), 6, 0)
+        self.by_scene = QCheckBox("Crear también una línea de tiempo ordenada por escena / plano / toma "
+                                  "(lee la claqueta y, si no se ve, la voz que la canta)")
+        self.by_scene.setChecked(True)
+        grid.addWidget(self.by_scene, 6, 1, 1, 3)
         grid.setColumnStretch(1, 1)
         lay.addLayout(grid)
 
@@ -225,10 +234,14 @@ class MainWindow(QMainWindow):
         self.status = QLabel("Elegí las dos carpetas para empezar."); self.status.setObjectName("hint")
         lay.addWidget(self.status)
 
-        self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(["Estado", "Video", "Audio", "Método", "Desfase", "Confianza"])
+        self.table = QTableWidget(0, 10)
+        self.table.setHorizontalHeaderLabels(["Estado", "Video", "Audio", "Método", "Desfase", "Confianza",
+                                              "Escena", "Plano", "Toma", "Fuente"])
         self.table.verticalHeader().setVisible(False)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed
+                                   | QAbstractItemView.AnyKeyPressed)
+        self.table.itemChanged.connect(self.on_item_changed)
+        self.rows: list = []
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         hh = self.table.horizontalHeader()
         hh.setSectionResizeMode(QHeaderView.ResizeToContents)
@@ -238,6 +251,9 @@ class MainWindow(QMainWindow):
 
         end = QHBoxLayout()
         self.summary = QLabel(""); self.summary.setObjectName("hint")
+        self.reexport = QPushButton("Volver a exportar"); self.reexport.setEnabled(False)
+        self.reexport.setToolTip("Corregí Escena / Plano / Toma en la tabla (doble clic) y volvé a generar las líneas de tiempo")
+        self.reexport.clicked.connect(self.do_reexport)
         self.open_report = QPushButton("Abrir informe"); self.open_report.setEnabled(False)
         self.open_folder = QPushButton("Abrir carpeta de salida"); self.open_folder.setEnabled(False)
         self.resolve_btn = QPushButton("Instalar script en Resolve")
@@ -248,7 +264,7 @@ class MainWindow(QMainWindow):
             self.resolve_btn.setText("Script de Resolve instalado ✓")
         self.open_report.clicked.connect(lambda: self._open(self.job.report if self.job else None))
         self.open_folder.clicked.connect(lambda: self._open(self.job.out_dir if self.job else None))
-        end.addWidget(self.summary, 1); end.addWidget(self.resolve_btn)
+        end.addWidget(self.summary, 1); end.addWidget(self.reexport); end.addWidget(self.resolve_btn)
         end.addWidget(self.open_report); end.addWidget(self.open_folder)
         lay.addLayout(end)
 
@@ -257,16 +273,32 @@ class MainWindow(QMainWindow):
         self.azone.set_path(self.settings.value("audio", "", str))
         idx = self.mode.findData(self.settings.value("mode", "auto", str))
         self.mode.setCurrentIndex(max(0, idx))
-        for k, cb in (("f_fcp", self.f_fcp), ("f_ppro", self.f_ppro), ("mt_group", self.mt_group), ("mt_extra", self.mt_extra)):
+        for k, cb in self._checks():
             cb.setChecked(str(self.settings.value(k, "true")).lower() == "true")
-        if self.vzone.path and self.azone.path:
-            self.status.setText("Listo para sincronizar.")
         self.vzone.changed.connect(self._ready)
         self.azone.changed.connect(self._ready)
+        self.mode.currentIndexChanged.connect(self._mode_changed)
+        self._mode_changed()
+
+    def _checks(self):
+        return (("f_fcp", self.f_fcp), ("f_ppro", self.f_ppro), ("mt_group", self.mt_group),
+                ("mt_extra", self.mt_extra), ("by_scene", self.by_scene))
+
+    def _order_only(self) -> bool:
+        return self.mode.currentData() == "order"
+
+    def _mode_changed(self, *_):
+        o = self._order_only()
+        for w in (self.azone, self.inc, self.mt_group, self.mt_extra, self.by_scene):
+            w.setEnabled(not o)
+        self.go.setText("Ordenar" if o else "Sincronizar")
+        self._ready()
 
     def _ready(self, *_):
-        if self.vzone.path and self.azone.path:
-            self.status.setText("Listo para sincronizar.")
+        if self.vzone.path and (self.azone.path or self._order_only()):
+            self.status.setText("Listo para ordenar." if self._order_only() else "Listo para sincronizar.")
+        else:
+            self.status.setText("Elegí la carpeta de video." if self._order_only() else "Elegí las dos carpetas para empezar.")
 
     def install_resolve_script(self):
         try:
@@ -294,12 +326,13 @@ class MainWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
 
     def _set_running(self, on: bool):
-        self.go.setText("Cancelar" if on else "Sincronizar")
+        self.go.setText("Cancelar" if on else ("Ordenar" if self._order_only() else "Sincronizar"))
         self.go.setProperty("running", on)
         self.go.style().unpolish(self.go); self.go.style().polish(self.go)
-        for w in (self.vzone, self.azone, self.mode, self.name, self.out, self.secs, self.inc,
-                  self.f_fcp, self.f_ppro, self.mt_group, self.mt_extra):
+        for w in (self.vzone, self.mode, self.name, self.out, self.secs, self.f_fcp, self.f_ppro):
             w.setEnabled(not on)
+        for w in (self.azone, self.inc, self.mt_group, self.mt_extra, self.by_scene):
+            w.setEnabled(not on and not self._order_only())
 
     def start_or_cancel(self):
         if self.worker and self.worker.isRunning():
@@ -307,15 +340,21 @@ class MainWindow(QMainWindow):
             self.status.setText("Cancelando…")
             return
         v, a = self.vzone.path, self.azone.path
-        if not v or not a:
-            QMessageBox.information(self, "Faltan carpetas", "Elegí la carpeta de video y la de audio.")
+        order_only = self._order_only()
+        if not v or (not a and not order_only):
+            QMessageBox.information(self, "Faltan carpetas",
+                                    "Elegí la carpeta de video." if order_only else "Elegí la carpeta de video y la de audio.")
             return
-        if not Path(v).is_dir() or not Path(a).is_dir():
+        if not Path(v).is_dir() or (not order_only and not Path(a).is_dir()):
             QMessageBox.warning(self, "Carpeta inválida", "Alguna de las carpetas no existe.")
             return
-        self.settings.setValue("video", v); self.settings.setValue("audio", a)
+        if order_only:
+            a = None
+        self.settings.setValue("video", v)
+        if a:
+            self.settings.setValue("audio", a)
         self.settings.setValue("mode", self.mode.currentData())
-        for k, cb in (("f_fcp", self.f_fcp), ("f_ppro", self.f_ppro), ("mt_group", self.mt_group), ("mt_extra", self.mt_extra)):
+        for k, cb in self._checks():
             self.settings.setValue(k, cb.isChecked())
         formats = tuple(f for f, cb in (("fcpxml", self.f_fcp), ("premiere", self.f_ppro)) if cb.isChecked())
         if not formats:
@@ -326,8 +365,9 @@ class MainWindow(QMainWindow):
         out = self.out.text().strip() or str(default_out_dir(Path(v)))
         self.table.setRowCount(0)
         self.summary.setText("")
-        self.open_report.setEnabled(False); self.open_folder.setEnabled(False)
-        self.worker = Worker(v, a, out, s, self.name.text().strip() or None, self.inc.isChecked(), formats)
+        self.open_report.setEnabled(False); self.open_folder.setEnabled(False); self.reexport.setEnabled(False)
+        self.worker = Worker(v, a, out, s, self.name.text().strip() or None, self.inc.isChecked(), formats,
+                             self.by_scene.isChecked())
         self.worker.progress.connect(self.on_progress)
         self.worker.done.connect(self.on_done)
         self.worker.failed.connect(self.on_failed)
@@ -348,33 +388,100 @@ class MainWindow(QMainWindow):
     def on_done(self, job: JobOutput):
         self.job = job
         self._set_running(False)
+        self._fill_table(job)
+        res = job.run.results
+        n_ok = sum(r.status == "ok" for r in res)
+        n_rev = sum(r.status == "revisar" for r in res)
+        n_fail = sum(r.status == "fallo" for r in res)
+        n_sl = sum(r.slate is not None and not r.slate.empty for r in res)
+        if job.settings.mode == "order":
+            self.summary.setText(f"{len(res)} videos · {n_sl} con escena/plano/toma identificados")
+        else:
+            self.summary.setText(f"{n_ok} OK · {n_rev} para revisar · {n_fail} sin sincronizar"
+                                 + (f" · {n_sl} con escena identificada" if job.settings.read_slate else ""))
+        self._status_done(job)
+        self.open_report.setEnabled(True); self.open_folder.setEnabled(True)
+        self.reexport.setEnabled(job.settings.read_slate or job.settings.mode == "order")
+        if job.run.warnings:
+            QMessageBox.warning(self, "Aviso", "\n".join(job.run.warnings))
+
+    def _status_done(self, job: JobOutput):
+        made = [p.name for p in job.files]
+        self.status.setText(("Listo. Se generó: " + ", ".join(made) + ". Las instrucciones para importar están en el informe.")
+                            if made else "Listo, pero no hubo clips para exportar.")
+
+    def _fill_table(self, job: JobOutput):
+        self.table.blockSignals(True)
         res = job.run.results
         order = {"revisar": 0, "fallo": 1, "ok": 2}
-        res_sorted = sorted(res, key=lambda r: (order[r.status], r.video.name.lower()))
-        self.table.setRowCount(len(res_sorted))
-        for i, r in enumerate(res_sorted):
+        if job.settings.mode == "order":
+            self.rows = sorted(res, key=lambda r: (r.slate.sort_key() if r.slate else (True,), r.video.name.lower()))
+        else:
+            self.rows = sorted(res, key=lambda r: (order[r.status], r.video.name.lower()))
+        self.table.setRowCount(len(self.rows))
+        for i, r in enumerate(self.rows):
             off = "—" if r.offset is None else f"{r.offset:+.4f} s  ({r.offset_frames:+.1f} fr)"
             aname = r.audio.name if r.audio else "—"
             if r.extras:
                 aname += "  + " + ", ".join(e.audio.name for e in r.extras)
-            vals = [STATUS_LABEL[r.status], r.video.name, aname,
-                    METHOD_LABEL.get(r.method, r.method), off, f"{int(round(r.confidence * 100))} %"]
+            sl = r.slate
+            src = ""
+            if sl is not None:
+                src = sl.source + (" · revisar" if sl.review else "")
+            vals = [STATUS_LABEL[r.status], r.video.name, aname, METHOD_LABEL.get(r.method, r.method), off,
+                    f"{int(round(r.confidence * 100))} %",
+                    (sl.scene or "") if sl else "", (sl.shot or "") if sl else "", (sl.take or "") if sl else "", src]
             for j, val in enumerate(vals):
                 it = QTableWidgetItem(val)
+                if j < 6 or j == 9:
+                    it.setFlags(it.flags() & ~Qt.ItemIsEditable)
                 if j == 0:
                     it.setForeground(QColor(STATUS_COLOR[r.status]))
                     f = QFont(); f.setBold(True); it.setFont(f)
                 if j in (1, 2):
                     it.setToolTip(" ".join(r.notes))
+                if j in (6, 7, 8):
+                    it.setToolTip("Doble clic para corregir")
+                    if sl is not None and sl.review:
+                        it.setForeground(QColor(STATUS_COLOR["revisar"]))
+                if j == 9 and sl is not None:
+                    it.setToolTip("\n".join(f"{k}: {v}" for k, v in sl.detail.items()))
                 self.table.setItem(i, j, it)
-        n_ok = sum(r.status == "ok" for r in res)
-        n_rev = sum(r.status == "revisar" for r in res)
-        n_fail = sum(r.status == "fallo" for r in res)
-        self.summary.setText(f"{n_ok} OK · {n_rev} para revisar · {n_fail} sin sincronizar")
-        made = [p.name for p in (job.fcpxml, job.premiere) if p]
-        self.status.setText("Listo. Se generó " + " y ".join(made) + ". Las instrucciones para importar están en el informe."
-                            if made else "Listo, pero no hubo clips para exportar.")
-        self.open_report.setEnabled(True); self.open_folder.setEnabled(True)
+        self.table.blockSignals(False)
+
+    def on_item_changed(self, it: QTableWidgetItem):
+        col, row = it.column(), it.row()
+        if col not in (6, 7, 8) or row >= len(self.rows):
+            return
+        r = self.rows[row]
+        if r.slate is None:
+            r.slate = SlateInfo(source="manual", confidence=1.0)
+        val = it.text().strip().upper() or None
+        setattr(r.slate, ("scene", "shot", "take")[col - 6], val)
+        r.slate.source = "manual"
+        r.slate.review = False
+        r.slate.confidence = 1.0
+        self.table.blockSignals(True)
+        src = self.table.item(row, 9)
+        if src:
+            src.setText("manual")
+        for c in (6, 7, 8):
+            cell = self.table.item(row, c)
+            if cell:
+                cell.setForeground(QColor("#e9e7e2"))
+        self.table.blockSignals(False)
+        self.reexport.setText("Volver a exportar ●")
+
+    def do_reexport(self):
+        if not self.job:
+            return
+        try:
+            export(self.job)
+        except Exception as e:
+            QMessageBox.warning(self, "No se pudo exportar", str(e))
+            return
+        self.reexport.setText("Volver a exportar")
+        self._status_done(self.job)
 
 
 def main() -> int:

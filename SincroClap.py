@@ -21,6 +21,17 @@ def self_test() -> int:
     w = gui.MainWindow()
     w.close()
 
+    # Lectura de claqueta (OCR) y voz: en el ejecutable tienen que venir empaquetados
+    if getattr(sys, "frozen", False):
+        import cv2
+        from sincroclap.slate import SlateASR, SlateOCR
+        img = np.full((360, 640, 3), 30, np.uint8)
+        cv2.putText(img, "TOMA 3", (60, 200), cv2.FONT_HERSHEY_SIMPLEX, 2.5, (235, 235, 235), 6)
+        got = SlateOCR().read([img])
+        assert got is not None and got.take == "3", f"OCR: {got}"
+        asr = SlateASR()
+        asr.transcribe(np.zeros(16000, dtype=np.float32))
+
     with tempfile.TemporaryDirectory() as d:
         wav = Path(d) / "test.wav"
         sr = 48000
