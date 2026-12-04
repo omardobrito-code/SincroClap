@@ -10,7 +10,7 @@ from typing import Callable, Optional
 import numpy as np
 
 from . import clapper, waveform
-from .groups import AudioGroup, group_audio, mic_key
+from .groups import AudioGroup, device_key, group_audio, mic_key
 from . import slate as slate_mod
 from .slate import SlateInfo
 from .media import MediaInfo, encode_jpeg, grab_frame_rgb, load_audio, probe, scan_folder
@@ -30,13 +30,14 @@ class Settings:
     max_candidates: int = 4            # audios a probar por video en la pasada de claqueta
     try_tail_slate: bool = True        # buscar claqueta de cola si no hay al inicio
     group_tracks: bool = True          # agrupar pistas del mismo grabador (multitrack)
-    extra_recorders: bool = True       # buscar otros grabadores (p. ej. corbateros) para cada toma
+    extra_recorders: bool = False      # buscar otros grabadores (p. ej. corbateros) para cada toma
     extra_candidates: int = 8          # grabadores a probar por toma en esa búsqueda
     extra_accept_ratio: float = 2.5    # relación de pico mínima para sumar un grabador extra
     read_slate: bool = True            # leer escena/plano/toma (claqueta, voz, metadatos, nombre)
     skip_slate: set = field(default_factory=set)   # videos ya clasificados a mano: no se vuelven a leer
     manual_pairs: dict = field(default_factory=dict)  # video -> [audios] con la misma escena/plano/toma
     mics: dict = field(default_factory=dict)          # audio -> micrófono (Boom 1, Corbatero 2…)
+    preferred_pairs: dict = field(default_factory=dict)     # video -> [audios] con la misma toma en el nombre
     manual_claps: dict = field(default_factory=dict)        # video -> segundo del golpe marcado a mano
     manual_audio_claps: dict = field(default_factory=dict)  # audio -> segundo del golpe marcado a mano
 
@@ -253,6 +254,11 @@ class Engine:
                 if r.audio is not None:
                     used.add(r.audio.path)
 
+        # ---------- Pasada 2b: un mismo tramo de audio no puede estar en dos tomas de la misma cámara
+        if audios:
+            self.progress(0.80, "Revisando audios repetidos…")
+            self._resolve_conflicts(results, audios, clock_offsets, clock, warnings)
+
         # ---------- Pasada 3: otros grabadores de la misma toma (corbateros, cámara de audio extra…)
         if self.s.extra_recorders and len(audios) > 1:
             synced = [r for r in results if r.offset is not None and r.audio is not None and r not in manual]
@@ -301,8 +307,11 @@ class Engine:
             # distancia de d al intervalo [−dur_video, dur_audio]
             return max(0.0, -float(v.duration) - d, d - float(a.duration))
 
+        pref = {Path(p) for p in self.s.preferred_pairs.get(v.path, [])}
+        is_pref = lambda a: any(m.path in pref for m in a.members)
         best: tuple[float, AudioGroup, waveform.WaveformResult] | None = None
-        for a in sorted(audios, key=distance):
+        best_pref = None
+        for a in sorted(audios, key=lambda a: (not is_pref(a), distance(a))):
             self._check_cancel()
             try:
                 res = waveform.correlate(cam, self._gwf(a))
@@ -310,10 +319,16 @@ class Engine:
                 continue
             if res is None or not waveform.overlap_ok(res.offset, float(v.duration), float(a.duration)):
                 continue
+            if is_pref(a) and (best_pref is None or res.ratio > best_pref[0]):
+                best_pref = (res.ratio, a, res)
             if best is None or res.ratio > best[0]:
                 best = (res.ratio, a, res)
             if res.ratio >= self.s.wf_strong_ratio:
                 break
+        # El audio con la misma escena / plano / toma gana si coincide razonablemente
+        # (en tomas de la misma escena se repite el texto y otra toma puede "parecerse")
+        if best_pref is not None and best_pref[0] >= self.s.wf_accept_ratio and best_pref[0] >= 0.6 * best[0]:
+            best = best_pref
         if best is None or best[0] < self.s.wf_accept_ratio:
             ratio = f"{best[0]:.2f}" if best else "—"
             r.notes.append(f"Forma de onda sin coincidencia clara (relación de pico {ratio}).")
@@ -325,6 +340,75 @@ class Engine:
         r.notes.append(f"Relación de pico {ratio:.1f}.")
         if v.creation_time is not None and a.creation_time is not None:
             clock_offsets.append(v.creation_time - (a.creation_time + r.offset))
+
+    # ------------------------------------------------------------------ audios repetidos
+    @staticmethod
+    def _overlap(a: SyncResult, b: SyncResult) -> bool:
+        """¿Las dos tomas usan el mismo tramo del audio? (en el tiempo del archivo de audio)"""
+        a0, a1 = a.offset, a.offset + float(a.video.duration)
+        b0, b1 = b.offset, b.offset + float(b.video.duration)
+        ov = min(a1, b1) - max(a0, b0)
+        return ov > min(2.0, 0.25 * min(a1 - a0, b1 - b0))
+
+    def _resolve_conflicts(self, results: list[SyncResult], audios: list[AudioGroup], clock_offsets: list,
+                           clock: Optional[float], warnings: list):
+        """Si dos videos de la misma cámara quedaron en el mismo tramo de un audio, uno está mal:
+        se queda con el audio la toma con mejor coincidencia y la otra se vuelve a buscar sin ese audio.
+        (Con dos cámaras distintas grabando la misma toma, compartir el audio es correcto.)"""
+        banned: dict[int, set] = {}
+        rank = {"manual": 3, "waveform": 2, "clap-audio": 1, "clap": 1}
+        moved = 0
+        for _round in range(4):
+            by_audio: dict[Path, list[SyncResult]] = {}
+            for r in results:
+                if r.audio is not None and r.offset is not None:
+                    by_audio.setdefault(r.audio.path, []).append(r)
+            losers: list[tuple[SyncResult, SyncResult]] = []
+            for rs in by_audio.values():
+                if len(rs) < 2:
+                    continue
+                rs = sorted(rs, key=lambda x: (rank.get(x.method, 0) == 3, x.confidence, rank.get(x.method, 0)),
+                            reverse=True)
+                kept: list[SyncResult] = []
+                for r in rs:
+                    clash = next((k for k in kept if device_key(k.video) == device_key(r.video) and self._overlap(k, r)),
+                                 None)
+                    if clash is None or r.method == "manual":
+                        kept.append(r)
+                    else:
+                        losers.append((r, clash))
+            if not losers:
+                break
+            for r, winner in losers:
+                self._check_cancel()
+                banned.setdefault(id(r), set()).add(r.audio.path)
+                lost = r.audio.name
+                r.audio, r.offset, r.method, r.confidence, r.status = None, None, "none", 0.0, "fallo"
+                r.extras = []
+                r.notes.append(f"Se descartó {lost}: ese tramo coincide mejor con {winner.video.name}.")
+                pool = [a for a in audios if a.path not in banned[id(r)]]
+                if self.s.mode in ("auto", "waveform") and r.video.has_audio:
+                    self._sync_waveform(r, pool, clock_offsets)
+                if r.offset is None and self.s.mode in ("auto", "clap"):
+                    used = {x.audio.path for x in results if x.audio is not None and x.offset is not None}
+                    self._sync_clap(r, pool, clock, used)
+                moved += 1
+        # Lo que siga en conflicto después de varias vueltas queda sin sincronizar, para revisar a mano
+        by_audio = {}
+        for r in results:
+            if r.audio is not None and r.offset is not None:
+                by_audio.setdefault(r.audio.path, []).append(r)
+        for rs in by_audio.values():
+            rs.sort(key=lambda x: (x.method == "manual", x.confidence), reverse=True)
+            for i, r in enumerate(rs):
+                if r.method == "manual":
+                    continue
+                if any(device_key(k.video) == device_key(r.video) and self._overlap(k, r) for k in rs[:i]):
+                    r.notes.append(f"{r.audio.name} también está en otra toma de la misma cámara: revisar.")
+                    r.audio, r.offset, r.method, r.confidence, r.status = None, None, "none", 0.0, "fallo"
+        if moved:
+            warnings.append(f"{moved} toma{'s' if moved != 1 else ''} tenían el mismo tramo de audio que otra: "
+                            "se volvieron a buscar.")
 
     # ------------------------------------------------------------------ claqueta
     def _sync_clap(self, r: SyncResult, audios: list[AudioGroup], clock: Optional[float], used: set[Path]):
@@ -538,7 +622,10 @@ class Engine:
             e = (g.creation_time + a0) - h.creation_time
             return max(0.0, -e, e - float(h.duration))
 
-        others = [h for h in audios if h.path != g.path]
+        dk = device_key(g.main)
+        # Otro archivo del mismo grabador es otra toma (las pistas simultáneas ya vienen agrupadas):
+        # solo cuentan los archivos de OTRO equipo que haya grabado al mismo tiempo.
+        others = [h for h in audios if h.path != g.path and device_key(h.main) != dk]
         for h in sorted(others, key=gap)[: self.s.extra_candidates]:
             self._check_cancel()
             try:

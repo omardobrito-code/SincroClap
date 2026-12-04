@@ -81,9 +81,21 @@ def _strip_accents(s: str) -> str:
 _FN = re.compile(
     r"(?:^|[_\-\s.])(?:e|esc|escena|s|sc|scene|sec|secuencia)[_\-\s.]?(\d{1,3}[a-z]?)"
     r"[_\-\s.]*(?:(?:p|pl|plano|sh|shot)[_\-\s.]?(\d{1,3}[a-z]?)[_\-\s.]*)?"
-    r"(?:t|tk|toma|take)[_\-\s.]?(\d{1,3})(?=$|[_\-\s.])",
+    r"(?:t|tk|toma|take)[_\-\s.]?(\d{1,3}[a-z]{0,2})(?=$|[_\-\s.])",
     re.IGNORECASE,
 )
+
+
+def _norm(v: Optional[str]) -> str:
+    v = (v or "").upper().strip()
+    return re.sub(r"^0+(?=\d)", "", v)
+
+
+def pair_key(sl: Optional[SlateInfo]) -> Optional[tuple]:
+    """Clave para emparejar: escena + plano + toma, sin ceros a la izquierda ('03A' = '3A', '01B' = '1B')."""
+    if sl is None or not sl.scene or not sl.take:
+        return None
+    return (_norm(sl.scene), _norm(sl.shot), _norm(sl.take))
 
 
 def from_filename(stem: str) -> Optional[SlateInfo]:

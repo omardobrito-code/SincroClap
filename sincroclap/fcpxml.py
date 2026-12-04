@@ -93,10 +93,10 @@ def write_fcpxml(results: list[SyncResult], path: Path, timeline_name: str = "Si
             clip.set("audioRole", "dialogue")
         # Cada pista de audio en su propio carril (lane -1, -2, …) => pistas separadas en Resolve
         for p in c.audio:
-            lane = lay.slots.index(p.slot) + 1          # mismo micrófono, misma pista en todas las tomas
+            lane = lay.slots.index(p.slot) + 1          # mismo grabador, misma pista en todas las tomas
             m = p.media
             sr = m.sample_rate or 48000
-            label = slot_label(p.slot)
+            label = slot_label(p)
             ET.SubElement(clip, "asset-clip", ref=asset_id(m, False),
                           name=f"{label} · {m.path.stem}" if label else m.path.stem, lane=str(-lane),
                           offset=_t(v.tc_start + p.pos), duration=_t(p.dur),

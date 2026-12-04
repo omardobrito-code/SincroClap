@@ -1,4 +1,4 @@
-# SincroClap 0.11.0
+# SincroClap 0.12.0
 
 Sincronización masiva de audio y video para DaVinci Resolve, Premiere Pro y Final Cut Pro (Windows y macOS).
 
@@ -42,7 +42,7 @@ Al abrir la app se reabre el último proyecto. El título de la ventana muestra 
 
 **Mic / pista.** Para los audios hay una columna con Boom 1-4, Corbatero 1-4, Mic de cámara y Otro (o un nombre propio). Sirve para:
 
-- **Ordenar las pistas** en la línea de tiempo: el mismo micrófono va siempre a la misma pista en todas las tomas (Boom 1, Boom 2…, Corbatero 1…, y después las pistas sin asignar).
+- **Ordenar los grabadores**: si hay más de un equipo grabador, el que tiene Boom va antes que el de corbateros.
 - **Nombrar los clips** en la línea de tiempo (`Boom 1 · ZOOM0001_Tr1`).
 - **Renombrar archivos:** `E03_P02_T01_Boom1_ZOOM0001_Tr1.WAV`.
 
@@ -59,15 +59,27 @@ Al abrir la app se reabre el último proyecto. El título de la ventana muestra 
    - en el audio del grabador, el golpe (transitorio seco de banda ancha);
    - si el video tiene audio de cámara, también busca el golpe ahí, que es más preciso que la imagen.
 
-   Primero busca en los primeros 45 segundos. Si no encuentra, busca una claqueta de cola en los últimos 45.
+   Primero busca en los primeros 45 segundos. Si no encuentra, busca una claqueta de cola en los últimos 45. Si marcaste la claqueta a mano en el reproductor, usa esa marca.
+4. **Misma toma en el nombre.** Si un video y un audio tienen la misma escena / plano / toma (en la clasificación o en el nombre del archivo), ese audio se prueba primero y se prefiere si coincide razonablemente. En tomas de una misma escena se repite el texto, y otra toma puede "parecerse".
+5. **Un tramo de audio, una sola toma.** Si dos videos de la misma cámara quedaron en el mismo tramo de un audio, uno está mal. Se queda con el audio la toma con mejor coincidencia, y la otra se vuelve a buscar sin ese audio. Si no aparece nada confiable, queda sin sincronizar para revisar. Con dos cámaras distintas grabando la misma toma, compartir el audio es correcto.
+
+Al terminar aparece un aviso de **Completado** con el resumen (sincronizadas, para revisar, sin sincronizar) y los archivos generados.
 
 ## Multitrack
 
 - **Un archivo por micrófono** (`ZOOM0001_Tr1.WAV`, `_Tr2`, `_LR`, `TASCAM_0001S12`, etc.): las pistas de una misma toma se agrupan por nombre, duración y timecode del grabador. Se sincroniza la mezcla de todas, y cada pista queda en su propia pista de audio, en el mismo punto.
 - **Archivo polifónico** (un WAV con todos los canales): entra entero, con todos sus canales.
-- **Grabadores adicionales** (por ejemplo, corbateros con grabadora propia, aunque tengan otro reloj o un archivo largo de todo el día): después de sincronizar cada toma, la app busca otros grabadores que hayan registrado la misma escena comparándolos con el audio principal. Funciona también en tomas sincronizadas por claqueta. Se confirman comparando la toma en varios tramos, para no confundir dos golpes de claqueta parecidos.
+- **Grabadores adicionales** (opción desactivada por defecto; activala solo si hubo **otro equipo** grabando a la vez, por ejemplo corbateros con grabadora propia, aunque tengan otro reloj o un archivo largo de todo el día): después de sincronizar cada toma, la app busca en los audios de los otros equipos el tramo que coincide con el audio principal. Los demás archivos del mismo grabador nunca se suman, porque son otras tomas. Se confirman comparando la toma en varios tramos.
 
-Orden de las pistas debajo de cada video: audio de cámara, pistas del grabador principal (micrófonos primero, mezcla LR al final) y después los grabadores adicionales.
+**Pistas en la línea de tiempo:** cada equipo grabador tiene sus pistas fijas en todas las tomas.
+
+- **A1:** el audio de cámara, dentro del clip.
+- **A2:** el grabador principal. Si es multipista, ocupa pistas consecutivas, una por pista del equipo (Tr1, Tr2…, mezcla LR al final).
+- **Pistas siguientes:** solo si hubo otro equipo grabador, con sus pistas.
+
+El equipo se reconoce por la carpeta y la serie de nombres de sus archivos (`ZOOM0001`, `ZOOM0002`… o `080101-019`, `080102-003`…). Escena / plano / toma, mic y prefijo agregados al renombrar no cuentan.
+
+En el XML de Premiere cada canal de un archivo polifónico va en su propia pista mono, consecutiva. En Resolve / Final Cut, un archivo polifónico entra como un clip con todos sus canales en su pista.
 
 ## Orden por escena / plano / toma
 

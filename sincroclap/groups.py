@@ -40,6 +40,26 @@ def mic_key(m: MediaInfo):
     return (2, 0, "", _natural_key(m.path.stem))
 
 
+_TAG_TOKEN = re.compile(r"^(?:E\d{1,4}[A-Z]{0,3}|P\d{1,4}[A-Z]{0,3}|T\d{1,4}[A-Z]{0,3}|Boom\d+|Corbatero\d+|"
+                        r"MicDeCamara|Otro)$", re.IGNORECASE)
+_LONG_TAG = re.compile(r"Esc \w+ - (?:Plano \w+ - )?Toma \w+ - (?:[^-]+ - )?", re.IGNORECASE)
+
+
+def clean_stem(stem: str) -> str:
+    """Nombre original del archivo, sin lo que agregó SincroClap (escena/plano/toma y mic)."""
+    stem = _LONG_TAG.sub("", stem)
+    toks = [t for t in stem.split("_") if t and not _TAG_TOKEN.match(t)]
+    return "_".join(toks) or stem
+
+
+def device_key(m: MediaInfo) -> tuple:
+    """Identifica el equipo que grabó el archivo: misma carpeta, misma serie de nombres
+    (ZOOM0001, ZOOM0002… o 080101-019, 080102-003…); en video, también la misma resolución.
+    Dos archivos con la misma clave son tomas distintas del mismo equipo: no pudieron grabar a la vez."""
+    pat = re.sub(r"\d+", "#", base_name(clean_stem(m.path.stem))).lower()
+    return (str(m.path.parent).lower(), pat, (m.width or 0, m.height or 0) if m.has_video else "audio")
+
+
 def base_name(stem: str) -> str:
     """Nombre de la toma sin el sufijo de pista."""
     return _SUFFIX.sub("", stem)
@@ -110,8 +130,9 @@ def _compatible(a: MediaInfo, b: MediaInfo) -> bool:
         return False
     if a.creation_time is not None and b.creation_time is not None and abs(a.creation_time - b.creation_time) > 10:
         return False
-    same_base = base_name(a.path.stem).lower() == base_name(b.path.stem).lower() and \
-        (a.path.stem.lower() != base_name(a.path.stem).lower() or b.path.stem.lower() != base_name(b.path.stem).lower())
+    sa, sb = clean_stem(a.path.stem), clean_stem(b.path.stem)
+    same_base = base_name(sa).lower() == base_name(sb).lower() and \
+        (sa.lower() != base_name(sa).lower() or sb.lower() != base_name(sb).lower())
     same_tc = bool(a.tc_start) and bool(b.tc_start) and abs(float(a.tc_start - b.tc_start)) < 0.002 \
         and abs(float(a.duration) - float(b.duration)) < 0.05
     return same_base or same_tc

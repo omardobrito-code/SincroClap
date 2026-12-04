@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 
 from .engine import SyncResult
-from .groups import AudioGroup, mic_key
+from .groups import AudioGroup, device_key, mic_key
 from .media import MediaInfo, frame_duration_for
 
 
@@ -31,7 +31,9 @@ class AudioPlacement:
     src_in: Fraction     # punto de entrada dentro del archivo de audio (s desde su comienzo)
     dur: Fraction
     source: str          # "principal" | "extra"
-    slot: tuple = ()     # pista fija en la línea de tiempo (mismo micrófono = misma pista en todas las tomas)
+    slot: tuple = ()     # pista fija en la línea de tiempo: (equipo grabador, n.º de pista del equipo)
+    dev: tuple = ()      # equipo que grabó el archivo (carpeta + serie de nombres + formato)
+    k: int = 0           # pista dentro de ese equipo (Tr1, Tr2, LR…)
 
 
 @dataclass
@@ -61,8 +63,9 @@ class Layout:
     slots: list = field(default_factory=list)   # orden de las pistas de audio externas
 
 
-def slot_label(slot: tuple) -> str:
-    return slot[2] if slot and slot[0] == "mic" else ""
+def slot_label(p) -> str:
+    """Etiqueta del clip: el micrófono asignado (si lo tiene)."""
+    return (getattr(p, "media", None) and (p.media.mic or "").strip()) or ""
 
 
 def _place(group_offset: float, group: AudioGroup, m: MediaInfo, clip_dur: Fraction, vfd: Fraction,
@@ -122,14 +125,16 @@ def build_layout(results: list[SyncResult], include_unsynced: bool = True, order
         if r.method == "sin-sincro":
             pass
         elif c.synced:
-            for m in r.audio.members:
+            for k, m in enumerate(r.audio.members):
                 p = _place(r.offset, r.audio, m, dur, vfd, "principal")
                 if p:
+                    p.dev, p.k = device_key(r.audio.main), k
                     c.audio.append(p)
             for e in r.extras:
-                for m in e.audio.members:
+                for k, m in enumerate(e.audio.members):
                     p = _place(e.offset, e.audio, m, dur, vfd, "extra")
                     if p:
+                        p.dev, p.k = device_key(e.audio.main), k
                         c.audio.append(p)
             if r.clap_video_time is not None:
                 t = floor_to(Fraction(r.clap_video_time).limit_denominator(100000) + vfd / 2, vfd)
@@ -152,19 +157,25 @@ def build_layout(results: list[SyncResult], include_unsynced: bool = True, order
         c.markers = sorted((t, " | ".join(reversed(txts))) for t, txts in merged.items())
         clips.append(c)
         cursor += dur
-    # Pistas fijas: Boom 1-4, Corbatero 1-4, otros micrófonos, y después las pistas sin asignar
+    # Pistas fijas por equipo grabador: el mismo grabador va siempre a la misma pista (A2 el principal),
+    # y un grabador multipista ocupa pistas consecutivas (una por pista del equipo: Tr1, Tr2, LR…).
+    # Un equipo distinto (por ejemplo, corbateros grabados aparte) abre las pistas siguientes.
+    as_main: Counter = Counter()
+    first_seen: dict = {}
+    best_mic: dict = {}
+    n = 0
     for c in clips:
-        auto_k, seen = 0, {}
         for p in c.audio:
-            mic = (p.media.mic or "").strip()
-            if mic:
-                k = mic_key(p.media)
-                n = seen.get(mic, 0); seen[mic] = n + 1
-                p.slot = ("mic", (k[0], k[1], k[2], n), mic + (f" ({n + 1})" if n else ""))
-            else:
-                p.slot = ("auto", auto_k, "")
-                auto_k += 1
-    slots = sorted({p.slot for c in clips for p in c.audio},
-                   key=lambda s: (0, s[1]) if s[0] == "mic" else (1, (s[1], 0, "", 0)))
+            if p.source == "principal" and p.k == 0:
+                as_main[p.dev] += 1
+            first_seen.setdefault(p.dev, n); n += 1
+            if p.media.mic:
+                mk = mic_key(p.media)
+                best_mic[p.dev] = min(best_mic.get(p.dev, mk), mk)
+    devs = sorted(first_seen, key=lambda d: (-as_main[d], best_mic.get(d, (9,)), first_seen[d]))
+    for c in clips:
+        for p in c.audio:
+            p.slot = (devs.index(p.dev), p.k)
+    slots = sorted({p.slot for c in clips for p in c.audio})
     return Layout(seq_fd=seq_fd, width=first.width or 1920, height=first.height or 1080, clips=clips,
                   duration=cursor, n_synced=sum(c.synced for c in clips), slots=slots)

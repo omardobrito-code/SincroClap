@@ -74,6 +74,8 @@ QProgressBar::chunk { background: #f2b544; border-radius: 5px; }
 QTableWidget { background: #1d1e21; color: #e9e7e2; gridline-color: #2c2d31; border: 1px solid #2c2d31; border-radius: 8px; font-size: 12px; }
 QHeaderView::section { background: #222326; color: #9c9a94; border: none; border-bottom: 1px solid #2c2d31; padding: 6px; font-size: 11px; font-weight: 600; }
 QTableWidget::item:selected { background: #2f3035; }
+QPushButton#playBig { min-width: 76px; min-height: 42px; max-height: 46px; font-size: 22px; padding: 0 10px; }
+QPushButton#transport { min-width: 74px; min-height: 42px; font-size: 15px; }
 QMenuBar { background: #17181a; color: #e9e7e2; font-size: 13px; padding: 2px 8px; }
 QMenuBar::item { padding: 4px 10px; border-radius: 4px; }
 QMenuBar::item:selected { background: #2c2d31; }
@@ -122,11 +124,12 @@ def disk_prefix(r) -> str | None:
     return None
 
 
+from .slate import pair_key as slate_mod_pair_key, from_filename as slate_from_filename
+
+
 def slate_key(sl):
     """Clave de emparejado: escena + plano + toma (hace falta al menos escena y toma)."""
-    if sl is None or not sl.scene or not sl.take:
-        return None
-    return (sl.scene.upper(), (sl.shot or "").upper(), sl.take.upper())
+    return slate_mod_pair_key(sl)
 
 
 class DropZone(QFrame):
@@ -318,7 +321,9 @@ class MainWindow(QMainWindow):
         self.mt_group = QCheckBox("Agrupar pistas del mismo grabador")
         self.mt_group.setToolTip("Ej.: ZOOM0001_Tr1, _Tr2, _LR se sincronizan juntas y van cada una a su pista")
         self.mt_extra = QCheckBox("Buscar grabadores adicionales (corbateros, etc.)")
-        self.mt_extra.setToolTip("Suma a cada toma los audios de otros grabadores que hayan registrado la misma escena")
+        self.mt_extra.setToolTip("Suma a cada toma los audios de OTRO equipo grabador que haya registrado la misma toma\n"
+                                 "al mismo tiempo (por ejemplo, corbateros grabados aparte). Activalo solo si hubo más\n"
+                                 "de un grabador: los archivos del mismo grabador nunca se suman como adicionales.")
         for cb in (self.mt_group, self.mt_extra):
             cb.setChecked(True); mt_row.addWidget(cb)
         mt_row.addStretch(1)
@@ -461,7 +466,7 @@ class MainWindow(QMainWindow):
         idx = self.mode.findData(self.settings.value("mode", "auto", str))
         self.mode.setCurrentIndex(max(0, idx))
         for k, cb in self._checks():
-            cb.setChecked(str(self.settings.value(k, "true")).lower() == "true")
+            cb.setChecked(str(self.settings.value(k, "false" if k == "mt_extra2" else "true")).lower() == "true")
         self.vzone.changed.connect(self._ready)
         self.azone.changed.connect(self._ready)
         self.loader: LoadWorker | None = None
@@ -580,7 +585,7 @@ class MainWindow(QMainWindow):
         self.secs.setValue(float(d.get("buscar_claqueta_s", 45)))
         self.inc.setChecked(bool(d.get("incluir_sin_sincro", True)))
         for k, cb in self._checks():
-            cb.setChecked(bool(d.get(k, True)))
+            cb.setChecked(bool(d.get(k, k != "mt_extra2")))
         i = self.show_kind.findData(d.get("mostrar", "all"))
         self.show_kind.setCurrentIndex(max(0, i))
 
@@ -816,6 +821,23 @@ class MainWindow(QMainWindow):
         return {r.video.path: audios[slate_key(r.slate)] for r in self.rows
                 if is_video(r) and slate_key(r.slate) in audios}
 
+    def _preferred_pairs(self) -> dict:
+        """Video y audio con la misma escena / plano / toma en el nombre del archivo (o en la clasificación).
+        No se fuerza: en la búsqueda por forma de onda ese audio se prueba primero y se prefiere si coincide."""
+        audios: dict = {}
+        for r in self.rows:
+            if not is_video(r):
+                k = slate_key(r.slate) or slate_key(slate_from_filename(r.info.path.stem))
+                if k:
+                    audios.setdefault(k, []).append(r.info.path)
+        out = {}
+        for r in self.rows:
+            if is_video(r):
+                k = slate_key(r.slate) or slate_key(slate_from_filename(r.video.path.stem))
+                if k in audios:
+                    out[r.video.path] = audios[k]
+        return out
+
     def _selected_rows(self, r) -> list:
         """Si la fila editada está dentro de una selección de varias filas, el cambio va a todas."""
         sel = sorted({i.row() for i in self.table.selectionModel().selectedRows()})
@@ -829,7 +851,7 @@ class MainWindow(QMainWindow):
 
     def _checks(self):
         return (("f_fcp", self.f_fcp), ("f_ppro", self.f_ppro), ("mt_group", self.mt_group),
-                ("mt_extra", self.mt_extra))
+                ("mt_extra2", self.mt_extra))      # clave nueva: ahora viene desactivado por defecto
 
     def _ready(self, *_):
         if not self.vzone.path:
@@ -920,6 +942,7 @@ class MainWindow(QMainWindow):
         s.skip_slate = {r.video.path for r in self.rows if is_video(r) and r.slate is not None
                         and r.slate.source == "manual" and r.slate.scene and r.slate.take}
         s.manual_pairs = {} if order_only else self._manual_pairs()
+        s.preferred_pairs = {} if order_only else self._preferred_pairs()
         s.mics = {r.info.path: r.info.mic for r in self.rows if not is_video(r) and r.info.mic}
         s.manual_claps = {r.video.path: r.clap_mark for r in self.rows
                           if is_video(r) and getattr(r, "clap_mark", None) is not None}
@@ -992,8 +1015,27 @@ class MainWindow(QMainWindow):
         self.open_report.setEnabled(True); self.open_folder.setEnabled(True)
         self.reexport.setEnabled(True)
         self.rename_btn.setEnabled(any(r.slate is not None and r.slate.scene and r.slate.take for r in res))
+        self._notify_done(job, n_ok, n_rev, n_fail, n_sl)
+
+    def _notify_done(self, job: JobOutput, n_ok: int, n_rev: int, n_fail: int, n_sl: int):
+        """Aviso de proceso completado (con los avisos del análisis, si los hubo)."""
+        what = {"order": "Ordenar"}.get(job.settings.mode, "Sincronizar y ordenar" if job.options.by_scene
+                                        else "Sincronizar")
+        if job.settings.mode == "order":
+            lines = [f"{len(job.run.results)} videos ordenados · {n_sl} con escena / plano / toma identificados."]
+        else:
+            lines = [f"✓ {n_ok} sincronizados OK", f"? {n_rev} para revisar", f"✕ {n_fail} sin sincronizar"]
+        if job.files:
+            lines += ["", "Se generó: " + ", ".join(p.name for p in job.files)]
         if job.run.warnings:
-            QMessageBox.warning(self, "Aviso", "\n".join(job.run.warnings))
+            lines += ["", "Avisos:"] + [f"• {w}" for w in job.run.warnings]
+        QApplication.beep()
+        self.activateWindow()
+        box = QMessageBox(QMessageBox.Warning if job.run.warnings else QMessageBox.Information,
+                          "Completado", f"{what}: completado.", parent=self)
+        box.setInformativeText("\n".join(lines))
+        box.addButton("Aceptar", QMessageBox.AcceptRole)
+        box.exec()
 
     def _status_done(self, job: JobOutput):
         made = [p.name for p in job.files]
