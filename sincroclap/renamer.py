@@ -19,8 +19,11 @@ PATTERNS = {
 }
 
 # Prefijo que agrega SincroClap (para no duplicarlo si se renombra dos veces)
-_OUR_PREFIX = re.compile(r"^(?:E\d+[A-Z]{0,2}_(?:P\d+[A-Z]{0,2}_)?T\d+_(?:(?:Boom\d+|Corbatero\d+|MicDeCamara|Otro)_)?|"
-                         r"Esc \w+ - (?:Plano \w+ - )?Toma \w+ - )", re.IGNORECASE)
+# Nombre que ya puso SincroClap (E02_P01_T01B_Boom1_…). Se quita completo, aunque esté repetido,
+# para no volver a agregarlo al renombrar otra vez (tomas con letra: T01B, escenas 3C, 12A…)
+_OUR_PREFIX = re.compile(r"^(?:(?:E\d{1,4}[A-Z]{0,3}_(?:P\d{1,4}[A-Z]{0,3}_)?T\d{1,4}[A-Z]{0,3}_"
+                         r"(?:(?:Boom\d+|Corbatero\d+|MicDeCamara|Otro)_)?)|"
+                         r"(?:Esc \w+ - (?:Plano \w+ - )?Toma \w+ - ))+", re.IGNORECASE)
 _BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
@@ -90,6 +93,8 @@ def audio_name(slate: SlateInfo, m, pattern: str, video_stem: str, stem: Optiona
         return None
     tag = _mic_tag(getattr(m, "mic", None))
     orig = _OUR_PREFIX.sub("", stem if stem is not None else m.path.stem)
+    while tag and orig.lower().startswith(tag.lower() + "_"):      # mic con nombre propio (ej. Lavalier)
+        orig = _OUR_PREFIX.sub("", orig[len(tag) + 1:])
     if pattern == "largo":
         name = base_name(slate, "", "largo") + (f" - {m.mic}" if tag else f" - {orig}")
     elif pattern == "corto_original":

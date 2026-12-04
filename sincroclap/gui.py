@@ -1664,7 +1664,9 @@ class RenameDialog(QDialog):
                 return
             seen.add(key)
         if not any(it.enabled and it.dst != it.src for it in self.items):
-            QMessageBox.information(self, "Nada para renombrar", "Tildá al menos un archivo con un nombre nuevo.")
+            QMessageBox.information(self, "Nada para renombrar",
+                                    "Tildá al menos un archivo con un nombre nuevo." if any(it.dst != it.src for it in self.items)
+                                    else "Todos los archivos ya tienen el nombre que corresponde.")
             return
         self.accept()
 
