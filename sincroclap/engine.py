@@ -37,6 +37,8 @@ class Settings:
     skip_slate: set = field(default_factory=set)   # videos ya clasificados a mano: no se vuelven a leer
     manual_pairs: dict = field(default_factory=dict)  # video -> [audios] con la misma escena/plano/toma
     mics: dict = field(default_factory=dict)          # audio -> micrófono (Boom 1, Corbatero 2…)
+    manual_claps: dict = field(default_factory=dict)        # video -> segundo del golpe marcado a mano
+    manual_audio_claps: dict = field(default_factory=dict)  # audio -> segundo del golpe marcado a mano
 
 
 @dataclass
@@ -63,6 +65,7 @@ class SyncResult:
     rating: Optional[str] = None      # valoración de la toma: "buena" | "revisar" | "no" | None (sin marcar)
     pending_name: Optional[str] = None  # nombre nuevo escrito a mano, se aplica con "Guardar cambios"
     prefix: Optional[str] = None        # prefijo elegido por el usuario (proyecto, fecha, capítulo…)
+    clap_mark: Optional[float] = None   # golpe de claqueta marcado a mano (s del video)
     prefix_disk: Optional[str] = None   # prefijo con el que ya empieza el archivo en disco
     analyzed: bool = False             # True cuando pasó por sincronizar / ordenar
     slate_thumb: Optional[bytes] = None
@@ -127,6 +130,10 @@ class Engine:
         return self._wf_cache[key]
 
     def _audio_clap(self, g: AudioGroup, tail: bool = False) -> Optional[clapper.ClapAudio]:
+        for m in g.members:                        # golpe marcado a mano en alguna pista del grabador
+            t = self.s.manual_audio_claps.get(m.path)
+            if t is not None:
+                return clapper.ClapAudio(time=float(t) + g.member_shift(m), confidence=1.0)
         key = (tuple(m.path for m in g.members), tail)
         if key not in self._clap_cache:
             try:
@@ -182,6 +189,10 @@ class Engine:
         audios = groups  # de acá en adelante cada "audio" es un grupo (una o varias pistas)
 
         results = [SyncResult(video=v, analyzed=True) for v in videos]
+        for r in results:                          # claqueta marcada a mano en la vista previa
+            t = self.s.manual_claps.get(r.video.path)
+            if t is not None:
+                r.clap_video_time = float(t)
         for r in results:
             if r.video.error:
                 r.method, r.status = "error", "fallo"
@@ -323,12 +334,21 @@ class Engine:
             r.notes.append("El archivo no tiene imagen.")
             return
 
-        # 1) Cierre de la claqueta en la imagen (cabeza; si no aparece, cola)
+        # 0) Golpe marcado a mano en la vista previa: manda sobre la detección
+        mt = self.s.manual_claps.get(v.path)
         tail = False
         vc = None
+        cam_clap = None
+        if mt is not None:
+            mt = float(mt)
+            tail = vdur > self.s.clap_search_seconds and mt > max(self.s.clap_search_seconds, vdur / 2)
+
+        # 1) Cierre de la claqueta en la imagen (cabeza; si no aparece, cola)
         try:
-            vc = clapper.detect_clap_video(v.path, self.s.clap_search_seconds, duration=vdur)
-            if (vc is None or vc.confidence < 0.2) and self.s.try_tail_slate and vdur > self.s.clap_search_seconds:
+            if mt is None:
+                vc = clapper.detect_clap_video(v.path, self.s.clap_search_seconds, duration=vdur)
+            if mt is None and (vc is None or vc.confidence < 0.2) and self.s.try_tail_slate \
+                    and vdur > self.s.clap_search_seconds:
                 vt = clapper.detect_clap_video(v.path, self.s.clap_search_seconds, tail=True, duration=vdur)
                 if vt is not None and (vc is None or vt.confidence > vc.confidence):
                     vc, tail = vt, True
@@ -336,15 +356,14 @@ class Engine:
             r.notes.append(f"No se pudo analizar la imagen: {e}")
 
         # Golpe en el audio de cámara (si existe): más preciso que la imagen
-        cam_clap = None
-        if v.has_audio:
+        if v.has_audio and mt is None:
             try:
                 cam_clap = clapper.detect_clap_in_signal(
                     load_audio(v.path, sr=clapper.AUDIO_SR, max_seconds=self.s.clap_search_seconds), clapper.AUDIO_SR)
             except Exception:
                 cam_clap = None
 
-        if (vc is None or vc.confidence < 0.05) and (cam_clap is None or cam_clap.confidence < 0.4):
+        if mt is None and (vc is None or vc.confidence < 0.05) and (cam_clap is None or cam_clap.confidence < 0.4):
             r.notes.append("No se detectó el cierre de la claqueta.")
             return
 
@@ -364,7 +383,7 @@ class Engine:
                 continue
             exp_d = self._expected_d(v, a, clock)
             a_times = [(ac.time, ac.confidence)] + [(t, ac.confidence * 0.5) for t in ac.candidates[:2]]
-            v_times: list[tuple[float, float, str]] = []
+            v_times: list[tuple[float, float, str]] = [(mt, 1.0, "clap")] if mt is not None else []
             if vc is not None:
                 top = vc.scored[0][1] if vc.scored else 1.0
                 v_times += [(t, vc.confidence * (s / top), "clap") for t, s in vc.scored[:3] if s >= 0.3 * top]
@@ -387,7 +406,9 @@ class Engine:
 
         if best is None or best[5] < self.s.clap_accept:
             r.notes.append("No se encontró un audio con golpe de claqueta compatible.")
-            if vc is not None:
+            if mt is not None:
+                r.clap_video_time = mt
+            elif vc is not None:
                 r.clap_video_time = vc.time
                 r.thumbs = self._thumbs(v, vc)
             return
@@ -395,6 +416,8 @@ class Engine:
         r.audio, r.offset, r.method, r.confidence = a, float(d), meth, conf
         r.clap_audio_time, r.clap_video_time = at, vt
         r.status = "ok" if conf >= self.s.clap_ok else "revisar"
+        if mt is not None:
+            r.notes.append("Claqueta marcada a mano.")
         if tail:
             r.notes.append("Claqueta de cola.")
         if meth == "clap-audio":

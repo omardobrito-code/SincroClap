@@ -25,6 +25,7 @@ class AudioRow:
     slate: Optional[SlateInfo] = None
     pending_name: Optional[str] = None
     prefix: Optional[str] = None           # prefijo elegido (proyecto, fecha, capítulo…)
+    clap_mark: Optional[float] = None      # golpe de claqueta marcado a mano (s del archivo)
     prefix_disk: Optional[str] = None      # prefijo con el que ya empieza el archivo en disco
 
     @property
@@ -64,7 +65,7 @@ def load(paths: list[Path]) -> dict[Path, dict]:
         e = cache[folder].get(p.name)
         if e:
             out[p] = {"rating": e.get("valoracion"), "slate": _slate_from_dict(e.get("claqueta")), "mic": e.get("mic"),
-                      "prefix": e.get("prefijo")}
+                      "prefix": e.get("prefijo"), "clap": e.get("golpe_claqueta")}
     return out
 
 
@@ -80,6 +81,8 @@ def save(rows: list) -> list[Path]:
             entry["mic"] = r.info.mic
         if getattr(r, "prefix", None):
             entry["prefijo"] = r.prefix
+        if getattr(r, "clap_mark", None) is not None:
+            entry["golpe_claqueta"] = round(float(r.clap_mark), 4)
         sd = _slate_to_dict(r.slate)
         if sd:
             entry["claqueta"] = sd

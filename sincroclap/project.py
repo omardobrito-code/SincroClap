@@ -75,6 +75,8 @@ def file_entry(r, folder: Optional[str]) -> tuple[Optional[str], dict]:
         e["prefijo"] = r.prefix
     if getattr(r, "pending_name", None):
         e["nombre_pendiente"] = r.pending_name
+    if getattr(r, "clap_mark", None) is not None:
+        e["golpe_claqueta"] = round(float(r.clap_mark), 4)
     return key, e
 
 
@@ -129,6 +131,7 @@ def load(path: Path) -> dict:
                 "mic": e.get("mic"),
                 "prefix": e.get("prefijo"),
                 "pending": e.get("nombre_pendiente"),
+                "clap": e.get("golpe_claqueta"),
             }
     return {
         "video": _resolve(c, "video", base),

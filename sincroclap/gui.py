@@ -105,6 +105,14 @@ def row_info(row):
     return row.video if is_video(row) else row.info
 
 
+def set_clap_mark(r, t):
+    """Golpe de claqueta marcado a mano (o None para quitarlo)."""
+    r.clap_mark = None if t is None else float(t)
+    if is_video(r) and t is not None:
+        r.clap_video_time = float(t)
+        r._clap_searched = True
+
+
 def disk_prefix(r) -> str | None:
     """Prefijo (elegido o anterior) con el que ya empieza el nombre del archivo en disco."""
     stem = row_path(r).stem
@@ -404,6 +412,7 @@ class MainWindow(QMainWindow):
         self.preview = Preview()
         self.preview.slate_edited.connect(self.on_preview_slate)
         self.preview.rating_set.connect(self.set_rating)
+        self.preview.clap_changed.connect(lambda r: self._dirty())
         self.table.currentCellChanged.connect(self.on_row_selected)
         self.table.installEventFilter(self)      # barra espaciadora = reproducir / pausa
         split = QSplitter(Qt.Horizontal)
@@ -477,13 +486,15 @@ class MainWindow(QMainWindow):
 
     def eventFilter(self, obj, ev):
         # Con una fila seleccionada, la barra espaciadora reproduce / pausa (salvo al editar una celda)
-        if obj is self.table and ev.type() == QEvent.KeyPress and ev.key() == Qt.Key_Space \
+        keys = {Qt.Key_Space: None, Qt.Key_J: -1, Qt.Key_K: 0, Qt.Key_L: 1}
+        if obj is self.table and ev.type() == QEvent.KeyPress and ev.key() in keys \
                 and not ev.modifiers() and self.table.state() != QAbstractItemView.EditingState:
             row = self.table.currentRow()
             if 0 <= row < len(self.rows):
                 if self.preview.result is not self.rows[row]:
                     self.on_row_selected(row, 0, -1, -1)
-                self.preview.toggle()
+                d = keys[ev.key()]
+                self.preview.toggle() if d is None else self.preview.shuttle(d)
                 return True
         # Enter sobre una celda editable: abre la edición con el texto borrado para escribir el nuevo
         # (Esc cancela y deja el valor anterior)
@@ -720,6 +731,8 @@ class MainWindow(QMainWindow):
                 r.prefix = e["prefix"]
             if e["pending"] and e["pending"] != info.name:
                 r.pending_name = e["pending"]
+            if e.get("clap") is not None:
+                set_clap_mark(r, e["clap"])
 
     def closeEvent(self, e):
         if not self._confirm_discard("salir"):
@@ -768,6 +781,8 @@ class MainWindow(QMainWindow):
                 r.rating = saved[p]["rating"]
                 r.slate = saved[p]["slate"]
                 r.prefix = saved[p].get("prefix")
+                if saved[p].get("clap") is not None:
+                    set_clap_mark(r, saved[p]["clap"])
                 if not is_video(r) and saved[p].get("mic"):
                     r.info.mic = saved[p]["mic"]
             if src is not None:            # lo editado en esta sesión manda
@@ -775,6 +790,8 @@ class MainWindow(QMainWindow):
                 r.slate = src.slate or r.slate
                 if src.prefix and disk_prefix(src) == src.prefix:
                     r.prefix = src.prefix
+                if hasattr(src, "clap_mark"):
+                    set_clap_mark(r, src.clap_mark)
                 if not is_video(r) and src.info.mic:
                     r.info.mic = src.info.mic
             r.prefix_disk = disk_prefix(r)
@@ -904,6 +921,10 @@ class MainWindow(QMainWindow):
                         and r.slate.source == "manual" and r.slate.scene and r.slate.take}
         s.manual_pairs = {} if order_only else self._manual_pairs()
         s.mics = {r.info.path: r.info.mic for r in self.rows if not is_video(r) and r.info.mic}
+        s.manual_claps = {r.video.path: r.clap_mark for r in self.rows
+                          if is_video(r) and getattr(r, "clap_mark", None) is not None}
+        s.manual_audio_claps = {r.info.path: r.clap_mark for r in self.rows
+                                if not is_video(r) and getattr(r, "clap_mark", None) is not None}
         self.preview.release()
         self.summary.setText("")
         self.open_report.setEnabled(False); self.open_folder.setEnabled(False); self.reexport.setEnabled(False)
@@ -938,6 +959,8 @@ class MainWindow(QMainWindow):
             if o is not None:
                 r.rating = o.rating
                 r.prefix, r.prefix_disk = o.prefix, o.prefix_disk
+                if getattr(o, "clap_mark", None) is not None:
+                    set_clap_mark(r, o.clap_mark)
                 if o.slate is not None and (o.slate.source == "manual" or r.slate is None):
                     r.slate = o.slate
         audio_rows = []
@@ -946,7 +969,8 @@ class MainWindow(QMainWindow):
             for m in g.members:
                 o = old.get(m.path)
                 audio_rows.append(AudioRow(info=m, rating=o.rating if o else None, slate=o.slate if o else None,
-                                           prefix=o.prefix if o else None, prefix_disk=o.prefix_disk if o else None))
+                                           prefix=o.prefix if o else None, prefix_disk=o.prefix_disk if o else None,
+                                           clap_mark=getattr(o, "clap_mark", None) if o else None))
                 seen.add(m.path)
         audio_rows += [r for r in self.rows if not is_video(r) and r.info.path not in seen]
         try:

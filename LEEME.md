@@ -1,4 +1,4 @@
-# SincroClap 0.10.1
+# SincroClap 0.11.0
 
 Sincronización masiva de audio y video para DaVinci Resolve, Premiere Pro y Final Cut Pro (Windows y macOS).
 
@@ -93,10 +93,16 @@ Si la claqueta y la voz no coinciden, la toma se marca para revisar. Todo funcio
 
 A la derecha de la tabla hay un reproductor. Hacé clic en una fila y el video se carga ahí:
 
-- **⏮ Claqueta:** salta a 2 segundos antes del golpe, con la pizarra a la vista, para leerla y escuchar cómo se canta. Funciona aunque no hayas sincronizado: al abrir el video, la claqueta se busca sola.
-- **Volumen:** botón 🔊 para silenciar (tecla **M**) y deslizador; el nivel se recuerda. En pantalla completa, ↑ ↓ suben y bajan el volumen.
-- **⛶ Pantalla completa:** botón, tecla **F** o doble clic en el video. Adentro: espacio para reproducir / pausar, flechas para ir cuadro a cuadro, **C** para ir a la claqueta, y **Esc** o doble clic para salir. Respeta el LUT elegido.
-- **◀ 1 fr / 1 fr ▶** (o las flechas del teclado): avanza o retrocede de a un cuadro. **Barra espaciadora:** reproducir / pausar.
+- **Claqueta:**
+  - **⏮ Ir** (tecla **C**) salta a 2 segundos antes del golpe, con la pizarra a la vista, para leerla y escuchar cómo se canta. Funciona aunque no hayas sincronizado: al abrir el video, la claqueta se busca sola.
+  - **◆ Marcar claqueta** (tecla **X**) marca el golpe en el cuadro actual. Sirve para las tomas donde no se detecta o se detecta mal. También funciona en un audio suelto, sobre su forma de onda.
+  - **✕ Borrar claqueta** quita la marca.
+  - Al lado se ve si la claqueta está detectada, marcada a mano o sin marcar.
+  - Al sincronizar, la marca manual se usa en lugar de la detección automática. Se guarda con **Guardar cambios** y en el proyecto.
+- **Transporte:** **▶ / ⏸** (barra espaciadora) reproduce y pausa. **◀ 1 fr / 1 fr ▶** (← →) avanza o retrocede de a un cuadro. **↑** va al principio del clip y **↓** al final.
+- **J K L:** **L** reproduce hacia adelante, **K** pausa y **J** reproduce hacia atrás (sin sonido). Al apretar L o J otra vez se duplica la velocidad: 2×, 4×, 8×. Funcionan también desde la lista, con una fila seleccionada.
+- **Volumen:** botón 🔊 para silenciar (tecla **M**) y deslizador; el nivel se recuerda. En pantalla completa, **+** y **−** suben y bajan el volumen.
+- **⛶ Pantalla completa:** botón, tecla **F** o doble clic en el video. Adentro funcionan los mismos atajos (espacio, J K L, ← →, ↑ ↓, C, X, M), y **Esc** o doble clic para salir. Respeta el LUT elegido.
 - **Línea de tiempo con cursor:** debajo del video hay una franja con la forma de onda del audio de cámara y el cursor de reproducción (y la claqueta marcada, si se detectó). Clic o arrastrá para ir a ese punto. Al reproducir un audio, se ve su forma de onda completa con el cursor.
 - **LUT de monitor:** desplegable con conversiones técnicas a Rec.709 (ARRI LogC3 y LogC4, Sony S-Log3, Canon Log 2 y 3, Panasonic V-Log, Blackmagic Film Gen 5, RED Log3G10, Fujifilm F-Log y F-Log2, Nikon N-Log, DJI D-Log). Con **Examinar…** cargás cualquier `.cube` (técnico oficial del fabricante o creativo); los que cargues quedan en la lista. El LUT se aplica a cualquier video que previsualices y no modifica los archivos ni las líneas de tiempo exportadas. Las conversiones técnicas incluidas se generan con las curvas y gamas publicadas por cada fabricante: sirven para monitorear; si necesitás el resultado exacto del LUT oficial, descargalo del sitio del fabricante y cargalo con Examinar…
 - **Fuente:** cambia entre el video con su audio de cámara, cada pista del grabador y los grabadores adicionales, manteniendo el mismo instante de la toma.

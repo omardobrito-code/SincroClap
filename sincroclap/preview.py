@@ -5,7 +5,9 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 
-from PySide6.QtCore import Qt, QThread, QUrl, Signal
+import time
+
+from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 
@@ -53,6 +55,7 @@ class _ClapFinder(QThread):
 class Preview(QFrame):
     slate_edited = Signal(object, str, str, str)     # resultado, escena, plano, toma
     rating_set = Signal(object, object)               # resultado, "buena" | "revisar" | "no" | None
+    clap_changed = Signal(object)                     # fila cuya claqueta se marcó o borró a mano
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -122,18 +125,38 @@ class Preview(QFrame):
         self.slider.sliderMoved.connect(lambda v: self.time.setText(self._fmt(v)))
         lay.addWidget(self.slider)
 
+        # Claqueta: ir al golpe, marcarlo a mano o borrarlo
+        clr = QHBoxLayout(); clr.setSpacing(6)
+        clr.addWidget(QLabel("Claqueta"))
+        self.b_clap = QPushButton("⏮ Ir"); self.b_clap.setToolTip("Ir a 2 segundos antes del golpe de claqueta (C)")
+        self.b_mark = QPushButton("◆ Marcar claqueta")
+        self.b_mark.setToolTip("Marca el golpe de claqueta en el cuadro actual (X).\n"
+                               "Para las tomas donde no se detecta o se detecta mal: al sincronizar se usa esta marca.")
+        self.b_unmark = QPushButton("✕ Borrar claqueta")
+        self.b_unmark.setToolTip("Quita la marca de claqueta de esta toma.\nAl sincronizar se vuelve a buscar sola.")
+        self.b_clap.clicked.connect(self.go_clap)
+        self.b_mark.clicked.connect(self.mark_clap)
+        self.b_unmark.clicked.connect(self.clear_clap)
+        for b in (self.b_clap, self.b_mark, self.b_unmark):
+            clr.addWidget(b)
+        self.clap_info = QLabel(""); self.clap_info.setObjectName("hint")
+        clr.addWidget(self.clap_info, 1)
+        lay.addLayout(clr)
+
         ctl = QHBoxLayout(); ctl.setSpacing(6)
-        self.b_clap = QPushButton("⏮ Claqueta"); self.b_clap.setToolTip("Ir a 2 segundos antes del golpe de claqueta")
         self.b_prev = QPushButton("◀︎ 1 fr"); self.b_prev.setToolTip("Retroceder un cuadro (tecla ←)")
-        self.b_play = QPushButton("▶  Reproducir"); self.b_play.setToolTip("Reproducir / pausar (barra espaciadora)")
+        self.b_play = QPushButton("▶"); self.b_play.setFixedWidth(52)
+        self.b_play.setToolTip("Reproducir / pausar (barra espaciadora)\nL adelante · K pausa · J hacia atrás\n"
+                               "L o J otra vez: doble de velocidad (2×, 4×, 8×)")
         self.b_next = QPushButton("1 fr ▶︎"); self.b_next.setToolTip("Avanzar un cuadro (tecla →)")
         self.time = QLabel("00:00:00:00"); self.time.setObjectName("timecode")
-        self.b_clap.clicked.connect(self.go_clap)
+        self.speed = QLabel(""); self.speed.setObjectName("timecode")
         self.b_prev.clicked.connect(lambda: self.step(-1))
         self.b_next.clicked.connect(lambda: self.step(1))
         self.b_play.clicked.connect(self.toggle)
-        for b in (self.b_clap, self.b_prev, self.b_play, self.b_next):
+        for b in (self.b_prev, self.b_play, self.b_next):
             ctl.addWidget(b)
+        ctl.addWidget(self.speed)
         ctl.addStretch(1)
         ctl.addWidget(self.time)
         # Volumen (se recuerda entre sesiones)
@@ -143,7 +166,7 @@ class Preview(QFrame):
         self.b_mute.setToolTip("Silenciar (M)")
         self.b_mute.toggled.connect(self._mute)
         self.vol = QSlider(Qt.Horizontal); self.vol.setRange(0, 100); self.vol.setFixedWidth(90)
-        self.vol.setToolTip("Volumen (↑ ↓ en pantalla completa)")
+        self.vol.setToolTip("Volumen (+ y − en pantalla completa)")
         self.vol.valueChanged.connect(self._volume)
         self.vol.setValue(int(self._prefs.value("volumen", 80)))
         self._volume(self.vol.value())
@@ -195,6 +218,15 @@ class Preview(QFrame):
         self.full: Optional[FullscreenMonitor] = None
         for key, k in (("buena", Qt.Key_B), ("revisar", Qt.Key_R), ("no", Qt.Key_N)):
             QShortcut(QKeySequence(k), self, activated=lambda kk=key: self._rate(kk), context=Qt.WidgetWithChildrenShortcut)
+        for k, d in ((Qt.Key_J, -1), (Qt.Key_K, 0), (Qt.Key_L, 1)):
+            QShortcut(QKeySequence(k), self, activated=lambda d=d: self.shuttle(d), context=Qt.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence(Qt.Key_X), self, activated=self.mark_clap, context=Qt.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence(Qt.Key_C), self, activated=self.go_clap, context=Qt.WidgetWithChildrenShortcut)
+        self._shuttle = 0                      # velocidad J/K/L: 0 quieto, 1/2/4/8 adelante, -1/-2/-4/-8 atrás
+        self._rev = QTimer(self); self._rev.setInterval(60); self._rev.timeout.connect(self._rev_tick)
+        self._rev_t0, self._rev_p0 = 0.0, 0
+        QShortcut(QKeySequence(Qt.Key_Up), self, activated=self.go_start, context=Qt.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence(Qt.Key_Down), self, activated=self.go_end, context=Qt.WidgetWithChildrenShortcut)
         QShortcut(QKeySequence(Qt.Key_Left), self, activated=lambda: self.step(-1), context=Qt.WidgetWithChildrenShortcut)
         QShortcut(QKeySequence(Qt.Key_Right), self, activated=lambda: self.step(1), context=Qt.WidgetWithChildrenShortcut)
         self._enable(False)
@@ -202,17 +234,17 @@ class Preview(QFrame):
     # ------------------------------------------------------------------ carga
     def _enable(self, on: bool):
         for w in (self.source, self.slider, self.b_prev, self.b_play, self.b_next, self.e_scene, self.e_shot,
-                  self.e_take, self.b_apply, *self.r_btns.values()):
+                  self.e_take, self.b_apply, self.b_mark, *self.r_btns.values()):
             w.setEnabled(on)
-        self.b_clap.setEnabled(on and self.result is not None and self._clap_time() is not None)
+        self._update_clap_ui()
 
     def _find_clap(self, r):
         """Si la claqueta todavía no se conoce, buscarla en segundo plano y habilitar el botón al encontrarla."""
         if r.clap_video_time is not None or getattr(r, "_clap_searched", False):
-            self.b_clap.setToolTip("Ir a 2 segundos antes del golpe de claqueta" if r.clap_video_time is not None
-                                   else "No se detectó el golpe de claqueta en este video")
+            self._update_clap_ui()
             return
-        self.b_clap.setToolTip("Buscando la claqueta…")
+        r._clap_searching = True
+        self._update_clap_ui()
         self._finders = [f for f in getattr(self, "_finders", []) if f.isRunning()]
         for old in self._finders:
             if old.row is not r:
@@ -227,24 +259,83 @@ class Preview(QFrame):
 
     def _clap_found(self, r, t):
         r._clap_searched = True
-        if t is not None and r.clap_video_time is None:
+        r._clap_searching = False
+        if t is not None and r.clap_video_time is None and getattr(r, "clap_mark", None) is None:
             r.clap_video_time = t
         if self.result is r:
-            ok = r.clap_video_time is not None
-            self.b_clap.setEnabled(ok)
-            self.b_clap.setToolTip("Ir a 2 segundos antes del golpe de claqueta" if ok
-                                   else "No se detectó el golpe de claqueta en este video")
-            if ok:
-                self.vwave.set_markers([(int(r.clap_video_time * 1000), "claqueta")])
+            self._update_clap_ui()
+            self._show_clap_marker()
 
     def _clap_time(self) -> Optional[float]:
+        """Segundo del golpe en el tiempo del video (o del archivo, si es un audio suelto)."""
         r = self.result
-        if r is None or not hasattr(r, "video"):
+        if r is None:
             return None
+        if not hasattr(r, "video"):
+            return getattr(r, "clap_mark", None)
         return r.clap_video_time
+
+    def _update_clap_ui(self):
+        r = self.result
+        t = self._clap_time()
+        on = r is not None and self.b_play.isEnabled()
+        self.b_clap.setEnabled(on and t is not None)
+        self.b_unmark.setEnabled(on and t is not None)
+        if r is None:
+            self.clap_info.setText("")
+        elif getattr(r, "clap_mark", None) is not None:
+            self.clap_info.setText(f"marcada a mano en {self._fmt(int(r.clap_mark * 1000))}")
+        elif t is not None:
+            self.clap_info.setText(f"detectada en {self._fmt(int(t * 1000))}")
+        elif getattr(r, "_clap_searching", False):
+            self.clap_info.setText("buscando…")
+        else:
+            self.clap_info.setText("sin marcar: buscá el golpe y tocá «Marcar claqueta»")
+
+    def _show_clap_marker(self):
+        """Marca de claqueta en la forma de onda que se está viendo."""
+        if self.result is None or not hasattr(self, "_cur"):
+            return
+        t = self._clap_time()
+        kind = self._cur[0]
+        if kind == "video":
+            self.vwave.set_markers([(int(t * 1000), "claqueta")] if t is not None else [])
+        else:
+            off = self._offset_of(self._cur)
+            self.wave.set_markers([(int((t + off) * 1000), "claqueta")] if t is not None else [])
+
+    def mark_clap(self):
+        """Marca el golpe de claqueta en el cuadro actual (para tomas donde no se detecta o se detecta mal)."""
+        r = self.result
+        if r is None or not self.b_mark.isEnabled():
+            return
+        self._stop_reverse()
+        self.player.pause()
+        t = max(0.0, self.player.position() / 1000 - self._offset_of(self._cur))
+        r.clap_mark = t
+        if hasattr(r, "video"):
+            r.clap_video_time = t
+            r._clap_searched = True
+        self._update_clap_ui()
+        self._show_clap_marker()
+        self.clap_changed.emit(r)
+
+    def clear_clap(self):
+        r = self.result
+        if r is None:
+            return
+        r.clap_mark = None
+        if hasattr(r, "video"):
+            r.clap_video_time = None
+            r._clap_searched = True            # no volver a poner la detección automática que estaba mal
+        self._update_clap_ui()
+        self._show_clap_marker()
+        self.clap_changed.emit(r)
 
     def load_audio(self, row):
         """Carga un archivo de audio suelto (fila de audio de la tabla)."""
+        self._stop_reverse()
+        self._set_shuttle(0)
         self.player.stop()
         self.result = row
         info = row.info
@@ -263,6 +354,8 @@ class Preview(QFrame):
         self._enable(True)
 
     def load(self, r):
+        self._stop_reverse()
+        self._set_shuttle(0)
         self.player.stop()
         self.result = r
         self._fps = float(r.video.fps) if r.video.fps else 25.0
@@ -322,10 +415,9 @@ class Preview(QFrame):
         if kind == "video":
             self.video.clear()
             self.vwave.set_file(path, "")
-            clap = self._clap_time()
-            self.vwave.set_markers([(int(clap * 1000), "claqueta")] if clap is not None else [])
         else:
             self.wave.set_file(path, path.name)
+        self._show_clap_marker()
         self.vwave.setVisible(kind == "video")
         self._pending = int(max(0.0, video_time + self._offset_of(data)) * 1000)
         self.player.setSource(QUrl.fromLocalFile(str(path)))
@@ -354,26 +446,107 @@ class Preview(QFrame):
     def toggle(self):
         if self.result is None:
             return
+        if self._rev.isActive():
+            self._stop_reverse()
+            self._set_shuttle(0)
+            return
         if self.player.playbackState() == QMediaPlayer.PlayingState:
             self.player.pause()
+            self._set_shuttle(0)
+        else:
+            self._set_shuttle(1)
+            self._play()
+
+    def _play(self):
+        if self._pending is not None:       # todavía cargando: que arranque al terminar de cargar
+            self._autoplay = True
         else:
             self.player.play()
+
+    def _set_shuttle(self, v: int):
+        self._shuttle = v
+        self.player.setPlaybackRate(float(abs(v)) if v > 0 else 1.0)
+        self.speed.setText("" if v in (0, 1) else (f"◀◀ {abs(v)}×" if v < 0 else f"▶▶ {v}×"))
+        self._update_full_bar()
+
+    def shuttle(self, direction: int):
+        """J / K / L: J hacia atrás, K pausa, L adelante. Repetir J o L duplica la velocidad (hasta 8×)."""
+        if self.result is None:
+            return
+        if direction == 0:
+            self._stop_reverse()
+            self.player.pause()
+            self._set_shuttle(0)
+            return
+        cur = self._shuttle
+        if cur != 0 and (cur > 0) == (direction > 0) and (cur > 0 and self.player.playbackState() == QMediaPlayer.PlayingState
+                                                         or cur < 0 and self._rev.isActive()):
+            new = max(-8, min(8, cur * 2))
+        else:
+            new = direction
+        if new > 0:
+            self._stop_reverse()
+            self._set_shuttle(new)
+            self._play()
+        else:
+            self.player.pause()
+            self._set_shuttle(new)
+            self._rev_t0, self._rev_p0 = time.perf_counter(), self.player.position()
+            self._rev.start()
+
+    def _rev_tick(self):
+        """Reproducción hacia atrás: saltos hacia atrás al ritmo de la velocidad elegida (sin sonido)."""
+        pos = self._rev_p0 - (time.perf_counter() - self._rev_t0) * 1000 * abs(self._shuttle)
+        if pos <= 0:
+            pos = 0
+            self._stop_reverse()
+            self._set_shuttle(0)
+        self.player.setPosition(int(pos))
+
+    def _stop_reverse(self):
+        if self._rev.isActive():
+            self._rev.stop()
 
     def step(self, frames: int):
         if self.result is None:
             return
+        self._stop_reverse()
+        self._set_shuttle(0)
         self.player.pause()
         self.player.setPosition(max(0, int(self.player.position() + frames * 1000 / self._fps)))
 
+    def go_start(self):
+        """↑: al principio del clip."""
+        if self.result is None:
+            return
+        self._stop_reverse()
+        self._set_shuttle(0)
+        self.player.pause()
+        self.player.setPosition(0)
+
+    def go_end(self):
+        """↓: al final del clip (último cuadro)."""
+        if self.result is None:
+            return
+        self._stop_reverse()
+        self._set_shuttle(0)
+        self.player.pause()
+        d = self.player.duration()
+        self.player.setPosition(max(0, int(d - 1000 / self._fps)))
+
     def go_clap(self):
         t = self._clap_time()
-        if t is None:
+        if t is None or self.result is None:
             return
+        self._stop_reverse()
+        self._set_shuttle(1)
         self.player.setPosition(int(max(0.0, t - CLAP_PREROLL + self._offset_of(self._cur)) * 1000))
         self.player.play()
 
     def _slider_released(self):
         self._seeking = False
+        if self._rev.isActive():
+            self._rev_t0, self._rev_p0 = time.perf_counter(), self.slider.value()
         self.player.setPosition(self.slider.value())
 
     def _fmt(self, ms: int) -> str:
@@ -451,7 +624,8 @@ class Preview(QFrame):
     def _update_full_bar(self):
         if self.full is not None and self.result is not None:
             vol = "silencio" if self.b_mute.isChecked() else f"{self.vol.value()} %"
-            self.full.update_bar(self.time.text(), self.title.text(), self.lut.currentText(),
+            name = self.title.text() + (f"   ·   {self.speed.text()}" if self.speed.text() else "")
+            self.full.update_bar(self.time.text(), name, self.lut.currentText(),
                                  self.player.playbackState() == QMediaPlayer.PlayingState, vol)
 
     def _pos(self, ms: int):
@@ -469,7 +643,7 @@ class Preview(QFrame):
         if self.full is not None:
             self.full.video.set_playing(playing)
         self._update_full_bar()
-        self.b_play.setText("⏸  Pausa" if st == QMediaPlayer.PlayingState else "▶  Reproducir")
+        self.b_play.setText("⏸" if st == QMediaPlayer.PlayingState else "▶")
 
     def stop(self):
         self.player.stop()
@@ -478,6 +652,8 @@ class Preview(QFrame):
         """Suelta el archivo abierto (Windows no deja renombrar un archivo en reproducción)."""
         if self.full is not None:
             self.full.close()
+        self._stop_reverse()
+        self._set_shuttle(0)
         self.player.stop()
         self.player.setSource(QUrl())
         self.video.clear()
