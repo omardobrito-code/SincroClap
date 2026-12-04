@@ -7,8 +7,8 @@ import sys
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QSettings, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon
+from PySide6.QtCore import QEvent, QRegularExpression, QSettings, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QRegularExpressionValidator
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QSplitter, 
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame,
     QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
@@ -77,9 +77,9 @@ QTableWidget::item:selected { background: #2f3035; }
 
 STATUS_COLOR = {"ok": "#6fd39f", "revisar": "#f0c065", "fallo": "#f2a49d"}
 
-COLS = ["Tipo", "Archivo", "Valoración", "Escena", "Plano", "Toma", "Mic / pista", "Fuente", "Estado",
+COLS = ["☐", "Tipo", "Archivo", "Prefijo", "Valoración", "Escena", "Plano", "Toma", "Mic / pista", "Fuente", "Estado",
         "Audio sincronizado", "Método", "Desfase", "Confianza", "Duración"]
-(C_TYPE, C_NAME, C_RATE, C_SC, C_SH, C_TK, C_MIC, C_SRC, C_STATE, C_AUDIO, C_METHOD, C_OFF, C_CONF,
+(C_CHK, C_TYPE, C_NAME, C_PRE, C_RATE, C_SC, C_SH, C_TK, C_MIC, C_SRC, C_STATE, C_AUDIO, C_METHOD, C_OFF, C_CONF,
  C_DUR) = range(len(COLS))
 SLATE_COLS = {C_SC: "scene", C_SH: "shot", C_TK: "take"}
 
@@ -94,6 +94,15 @@ def row_path(row) -> Path:
 
 def row_info(row):
     return row.video if is_video(row) else row.info
+
+
+def disk_prefix(r) -> str | None:
+    """Prefijo (elegido o anterior) con el que ya empieza el nombre del archivo en disco."""
+    stem = row_path(r).stem
+    for p in (getattr(r, "prefix", None), getattr(r, "prefix_disk", None)):
+        if p and stem.startswith(renamer.join_prefix(p, "")) and len(stem) > len(renamer.join_prefix(p, "")):
+            return p
+    return None
 
 
 def slate_key(sl):
@@ -323,6 +332,27 @@ class MainWindow(QMainWindow):
         bar.addWidget(self.show_kind)
         self.list_info = QLabel(""); self.list_info.setObjectName("hint")
         bar.addWidget(self.list_info, 1)
+        bar.addWidget(QLabel("Prefijo"))
+        self.prefix_edit = QLineEdit()
+        self.prefix_edit.setMaxLength(renamer.PREFIX_MAX)
+        self.prefix_edit.setValidator(QRegularExpressionValidator(QRegularExpression(r"[A-Za-z0-9._\-]{0,10}")))
+        self.prefix_edit.setPlaceholderText("ej. CAP01")
+        self.prefix_edit.setFixedWidth(120)
+        self.prefix_edit.setToolTip("Hasta 10 caracteres: letras, números, punto, guion medio y guion bajo.\n"
+                                    "Sirve para agrupar por proyecto, fecha, locación, escena, capítulo…\n"
+                                    "Se mantiene aunque después se renombre la toma a mano o por la claqueta.")
+        self.prefix_edit.returnPressed.connect(lambda: self.apply_prefix(self.prefix_edit.text()))
+        bar.addWidget(self.prefix_edit)
+        self.prefix_btn = QPushButton("Poner prefijo")
+        self.prefix_btn.setToolTip("Se aplica a los archivos tildados en la primera columna.\n"
+                                   "Si no hay ninguno tildado, a las filas seleccionadas.\n"
+                                   "El nombre nuevo queda en amarillo hasta «Guardar cambios».")
+        self.prefix_btn.clicked.connect(lambda: self.apply_prefix(self.prefix_edit.text()))
+        bar.addWidget(self.prefix_btn)
+        self.unprefix_btn = QPushButton("Quitar prefijo")
+        self.unprefix_btn.setToolTip("Quita el prefijo de los archivos tildados (o de las filas seleccionadas).")
+        self.unprefix_btn.clicked.connect(lambda: self.apply_prefix(""))
+        bar.addWidget(self.unprefix_btn)
         self.save_btn = QPushButton("Guardar cambios"); self.save_btn.setEnabled(False)
         self.save_btn.setToolTip("Aplica los nombres nuevos escritos en la columna Archivo y guarda la\n"
                                  "clasificación (valoración, escena / plano / toma) en cada carpeta.")
@@ -346,6 +376,10 @@ class MainWindow(QMainWindow):
             hh.setSectionResizeMode(c, QHeaderView.Interactive)
             hh.resizeSection(c, wdt)
         hh.setStretchLastSection(True)
+        hh.sectionClicked.connect(self._header_clicked)       # ☐ en el encabezado: tildar / destildar todos
+        self.table.horizontalHeaderItem(C_CHK).setToolTip("Tildar o destildar todos los archivos visibles")
+        self.table.horizontalHeaderItem(C_PRE).setToolTip("Prefijo del archivo. Doble clic para escribirlo; "
+                                                          "con varias filas seleccionadas, va a todas.")
         self.preview = Preview()
         self.preview.slate_edited.connect(self.on_preview_slate)
         self.preview.rating_set.connect(self.set_rating)
@@ -466,13 +500,17 @@ class MainWindow(QMainWindow):
             if p in saved:
                 r.rating = saved[p]["rating"]
                 r.slate = saved[p]["slate"]
+                r.prefix = saved[p].get("prefix")
                 if not is_video(r) and saved[p].get("mic"):
                     r.info.mic = saved[p]["mic"]
             if src is not None:            # lo editado en esta sesión manda
                 r.rating = src.rating or r.rating
                 r.slate = src.slate or r.slate
+                if src.prefix and disk_prefix(src) == src.prefix:
+                    r.prefix = src.prefix
                 if not is_video(r) and src.info.mic:
                     r.info.mic = src.info.mic
+            r.prefix_disk = disk_prefix(r)
         for b in (self.open_report, self.open_folder, self.reexport):
             b.setEnabled(False)
         self._fill_rows(rows)
@@ -629,6 +667,7 @@ class MainWindow(QMainWindow):
             o = old.get(r.video.path)
             if o is not None:
                 r.rating = o.rating
+                r.prefix, r.prefix_disk = o.prefix, o.prefix_disk
                 if o.slate is not None and (o.slate.source == "manual" or r.slate is None):
                     r.slate = o.slate
         audio_rows = []
@@ -636,7 +675,8 @@ class MainWindow(QMainWindow):
         for g in job.run.audios:              # mismas pistas que usa la línea de tiempo
             for m in g.members:
                 o = old.get(m.path)
-                audio_rows.append(AudioRow(info=m, rating=o.rating if o else None, slate=o.slate if o else None))
+                audio_rows.append(AudioRow(info=m, rating=o.rating if o else None, slate=o.slate if o else None,
+                                           prefix=o.prefix if o else None, prefix_disk=o.prefix_disk if o else None))
                 seen.add(m.path)
         audio_rows += [r for r in self.rows if not is_video(r) and r.info.path not in seen]
         try:
@@ -684,6 +724,7 @@ class MainWindow(QMainWindow):
             self._fill_row(i, r)
         self.table.blockSignals(False)
         self._apply_filter()
+        self._update_check_header()
         analyzed = any(is_video(r) and r.analyzed for r in self.rows)
         sync_cols = analyzed and not (self.job and self.job.settings.mode == "order")
         for c in (C_STATE, C_AUDIO, C_METHOD, C_OFF, C_CONF):
@@ -711,12 +752,20 @@ class MainWindow(QMainWindow):
         t = self.table
         info = row_info(r)
         vid = is_video(r)
+        chk = QTableWidgetItem()
+        chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+        chk.setCheckState(Qt.Checked if getattr(r, "_checked", False) else Qt.Unchecked)
+        t.setItem(i, C_CHK, chk)
         t.setItem(i, C_TYPE, self._cell("🎬 Video" if vid else "🎙 Audio", color="#9c9a94"))
         pend = getattr(r, "pending_name", None)
         t.setItem(i, C_NAME, self._cell(pend or info.name, editable=True,
                                          color=STATUS_COLOR["revisar"] if pend else None,
                                          tip=("Nombre nuevo pendiente: se aplica con «Guardar cambios».\nActual: " + info.name)
                                          if pend else "Doble clic para cambiar el nombre", bold=bool(pend)))
+        pre = getattr(r, "prefix", None)
+        t.setItem(i, C_PRE, self._cell(pre or "", editable=True,
+                                       color=STATUS_COLOR["revisar"] if (pre or None) != getattr(r, "prefix_disk", None)
+                                       else "#c9b8f0", tip="Doble clic para escribir el prefijo (hasta 10 caracteres)"))
         t.setCellWidget(i, C_RATE, self._rating_combo(r))
         sl = r.slate
         for c, k in SLATE_COLS.items():
@@ -844,6 +893,29 @@ class MainWindow(QMainWindow):
         if row >= len(self.rows):
             return
         r = self.rows[row]
+        if col == C_CHK:
+            on = it.checkState() == Qt.Checked
+            targets = self._selected_rows(r)
+            self.table.blockSignals(True)
+            for x in targets:
+                x._checked = on
+                if x is not r and x in self.rows:
+                    c = self.table.item(self.rows.index(x), C_CHK)
+                    if c is not None:
+                        c.setCheckState(Qt.Checked if on else Qt.Unchecked)
+            self.table.blockSignals(False)
+            self._update_check_header()
+            return
+        if col == C_PRE:
+            text = it.text().strip()
+            if text and not renamer.PREFIX_RE.match(text):
+                QMessageBox.information(self, "Prefijo inválido",
+                                        "El prefijo puede tener hasta 10 caracteres: letras, números, "
+                                        "punto, guion medio y guion bajo.")
+                self.table.blockSignals(True); self._fill_row(row, r); self.table.blockSignals(False)
+                return
+            self.set_prefix(self._selected_rows(r), text or None)
+            return
         if col in SLATE_COLS:
             text = it.text()            # la celda se recrea al actualizar la fila: leer antes
             for x in self._selected_rows(r):
@@ -855,11 +927,93 @@ class MainWindow(QMainWindow):
             text = it.text().strip()
             if text and not text.lower().endswith(info.path.suffix.lower()):
                 text += info.path.suffix
+            if text and r.prefix:          # el prefijo se mantiene aunque se escriba otro nombre
+                stem, ext = text[: -len(info.path.suffix)] if info.path.suffix else text, info.path.suffix
+                if not stem.startswith(renamer.join_prefix(r.prefix, "")):
+                    text = renamer.join_prefix(r.prefix, renamer.strip_prefix(stem, r.prefix_disk)) + ext
             r.pending_name = text if (text and text != info.name) else None
             self.table.blockSignals(True)
             self._fill_row(row, r)
             self.table.blockSignals(False)
             self._update_save()
+
+    # ------------------------------------------------------------------ prefijo
+    def _header_clicked(self, col):
+        if col != C_CHK:
+            return
+        vis = [r for i, r in enumerate(self.rows) if not self.table.isRowHidden(i)]
+        on = not (vis and all(getattr(r, "_checked", False) for r in vis))
+        self.table.blockSignals(True)
+        for i, r in enumerate(self.rows):
+            if not self.table.isRowHidden(i):
+                r._checked = on
+                self.table.item(i, C_CHK).setCheckState(Qt.Checked if on else Qt.Unchecked)
+        self.table.blockSignals(False)
+        self._update_check_header()
+
+    def _update_check_header(self):
+        n = sum(1 for r in self.rows if getattr(r, "_checked", False))
+        self.table.horizontalHeaderItem(C_CHK).setText("☑" if n and n == len(self.rows) else ("◩" if n else "☐"))
+        self.prefix_btn.setText(f"Poner prefijo ({n})" if n else "Poner prefijo")
+        self.unprefix_btn.setText(f"Quitar prefijo ({n})" if n else "Quitar prefijo")
+
+    def _prefix_targets(self) -> list:
+        """Los tildados (visibles); si no hay, las filas seleccionadas."""
+        checked = [r for i, r in enumerate(self.rows) if getattr(r, "_checked", False) and not self.table.isRowHidden(i)]
+        if checked:
+            return checked
+        sel = sorted({i.row() for i in self.table.selectionModel().selectedRows()})
+        if not sel and self.table.currentRow() >= 0:
+            sel = [self.table.currentRow()]
+        return [self.rows[i] for i in sel if i < len(self.rows)]
+
+    def apply_prefix(self, text: str):
+        text = (text or "").strip()
+        if text and not renamer.PREFIX_RE.match(text):
+            QMessageBox.information(self, "Prefijo inválido", "El prefijo puede tener hasta 10 caracteres: letras, "
+                                    "números, punto, guion medio y guion bajo.")
+            return
+        rows = self._prefix_targets()
+        if not rows:
+            QMessageBox.information(self, "Prefijo", "Tildá los archivos en la primera columna "
+                                    "(o seleccioná filas) para ponerles el prefijo.")
+            return
+        if not text and not any(getattr(r, "prefix", None) for r in rows):
+            return
+        self.set_prefix(rows, text or None)
+        n = len(rows)
+        self.status.setText((f"Prefijo «{text}» puesto a {n} archivo{'s' if n != 1 else ''}" if text
+                             else f"Prefijo quitado de {n} archivo{'s' if n != 1 else ''}")
+                            + ". Tocá «Guardar cambios» para aplicarlo a los archivos.")
+
+    def set_prefix(self, rows: list, prefix):
+        """Cambia el prefijo de las filas: el nombre nuevo queda pendiente hasta «Guardar cambios»."""
+        for r in rows:
+            info = row_info(r)
+            ext = info.path.suffix
+            cur = getattr(r, "pending_name", None) or info.name
+            stem = cur[: -len(ext)] if ext and cur.lower().endswith(ext.lower()) else cur
+            core = renamer.strip_prefix(stem, r.prefix, r.prefix_disk)
+            r.prefix = prefix
+            new = renamer.join_prefix(prefix, core) + ext
+            r.pending_name = new if new != info.name else None
+        self.table.blockSignals(True)
+        for r in rows:
+            if r in self.rows:
+                self._fill_row(self.rows.index(r), r)
+        self.table.blockSignals(False)
+        self._dirty()
+
+    def _prefix_map(self) -> dict:
+        return {row_path(r): (r.prefix, r.prefix_disk) for r in self.rows if r.prefix or r.prefix_disk}
+
+    def _after_rename(self):
+        """Tras renombrar o deshacer: qué prefijo tiene cada archivo en disco y qué nombres quedan pendientes."""
+        for r in self.rows:
+            r.prefix_disk = disk_prefix(r)
+            pend = getattr(r, "pending_name", None)
+            if pend and pend == row_path(r).name:
+                r.pending_name = None
 
     def on_preview_slate(self, r, scene, shot, take):
         self._set_slate(r, scene=scene, shot=shot, take=take)
@@ -885,6 +1039,11 @@ class MainWindow(QMainWindow):
         done, errors, log = renamer.apply(items, log_dir)
         for it in done:
             catalog.rename_entry(it.src, it.dst)
+        renamed = {it.dst for it in done}
+        for r in self.rows:                  # un nombre recién aplicado reemplaza al pendiente
+            if row_path(r) in renamed:
+                r.pending_name = None
+        self._after_rename()
         if self.job:
             try:
                 export(self.job)        # las líneas de tiempo apuntan ahora a los nombres nuevos
@@ -937,7 +1096,8 @@ class MainWindow(QMainWindow):
             self.status.setText(" ".join(msg))
 
     def do_rename(self):
-        dlg = RenameDialog(self, [r for r in self.rows if is_video(r)], [r for r in self.rows if not is_video(r)])
+        dlg = RenameDialog(self, [r for r in self.rows if is_video(r)], [r for r in self.rows if not is_video(r)],
+                           self._prefix_map())
         if dlg.exec() != QDialog.Accepted:
             return
         done, errors, current = self._apply_renames(dlg.items)
@@ -963,6 +1123,7 @@ class MainWindow(QMainWindow):
         current = self.preview.result
         self.preview.release()
         ok, errs = renamer.undo(self.last_rename_log, self.rows)
+        self._after_rename()
         if self.job:
             try:
                 export(self.job)
@@ -1053,8 +1214,9 @@ class ExportDialog(QDialog):
 class RenameDialog(QDialog):
     """Vista previa del renombrado: nombre actual → nombre nuevo, con casillas para elegir."""
 
-    def __init__(self, parent, video_rows: list, audio_rows: list | None = None):
+    def __init__(self, parent, video_rows: list, audio_rows: list | None = None, prefixes: dict | None = None):
         super().__init__(parent)
+        self.prefixes = prefixes or {}
         self.video_rows = video_rows
         self.audio_rows = audio_rows or []
         self.setWindowTitle("Renombrar archivos según la claqueta")
@@ -1103,7 +1265,7 @@ class RenameDialog(QDialog):
 
     def _refresh(self, *_):
         self.items = renamer.plan(self.video_rows, self.pattern.currentData(), self.with_audio.isChecked(),
-                                  self.audio_rows)
+                                  self.audio_rows, self.prefixes)
         self.table.blockSignals(True)
         self.table.setRowCount(len(self.items))
         for i, it in enumerate(self.items):
@@ -1161,6 +1323,12 @@ class RenameDialog(QDialog):
                 return
             if not name.lower().endswith(it.src.suffix.lower()):
                 name += it.src.suffix
+            want, disk = self.prefixes.get(it.src, (None, None))
+            if want is None and it.kind == "audio" and hasattr(it.result, "video"):
+                want = self.prefixes.get(it.result.video.path, (None, None))[0]     # el de su toma
+            stem = name[: -len(it.src.suffix)] if it.src.suffix else name
+            if want and not stem.startswith(renamer.join_prefix(want, "")):   # el prefijo se mantiene
+                name = renamer.join_prefix(want, renamer.strip_prefix(stem, disk)) + it.src.suffix
             it.dst = it.src.with_name(name)
             key = str(it.dst).lower()
             if key in seen or (it.dst.exists() and it.dst != it.src):

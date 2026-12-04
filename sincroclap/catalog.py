@@ -24,6 +24,8 @@ class AudioRow:
     rating: Optional[str] = None
     slate: Optional[SlateInfo] = None
     pending_name: Optional[str] = None
+    prefix: Optional[str] = None           # prefijo elegido (proyecto, fecha, capítulo…)
+    prefix_disk: Optional[str] = None      # prefijo con el que ya empieza el archivo en disco
 
     @property
     def path(self) -> Path:
@@ -48,7 +50,7 @@ def _slate_from_dict(d: Optional[dict]) -> Optional[SlateInfo]:
 
 
 def load(paths: list[Path]) -> dict[Path, dict]:
-    """Devuelve {ruta: {"rating": …, "slate": SlateInfo|None}} para los archivos que figuran guardados."""
+    """Devuelve {ruta: {"rating": …, "slate": SlateInfo|None, "mic": …, "prefix": …}} para los archivos que figuran guardados."""
     out: dict[Path, dict] = {}
     cache: dict[Path, dict] = {}
     for p in paths:
@@ -61,7 +63,8 @@ def load(paths: list[Path]) -> dict[Path, dict]:
                 cache[folder] = {}
         e = cache[folder].get(p.name)
         if e:
-            out[p] = {"rating": e.get("valoracion"), "slate": _slate_from_dict(e.get("claqueta")), "mic": e.get("mic")}
+            out[p] = {"rating": e.get("valoracion"), "slate": _slate_from_dict(e.get("claqueta")), "mic": e.get("mic"),
+                      "prefix": e.get("prefijo")}
     return out
 
 
@@ -75,6 +78,8 @@ def save(rows: list) -> list[Path]:
             entry["valoracion"] = r.rating
         if not hasattr(r, "video") and r.info.mic:
             entry["mic"] = r.info.mic
+        if getattr(r, "prefix", None):
+            entry["prefijo"] = r.prefix
         sd = _slate_to_dict(r.slate)
         if sd:
             entry["claqueta"] = sd

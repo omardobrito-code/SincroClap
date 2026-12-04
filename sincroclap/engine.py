@@ -62,6 +62,8 @@ class SyncResult:
     slate: Optional[SlateInfo] = None
     rating: Optional[str] = None      # valoración de la toma: "buena" | "revisar" | "no" | None (sin marcar)
     pending_name: Optional[str] = None  # nombre nuevo escrito a mano, se aplica con "Guardar cambios"
+    prefix: Optional[str] = None        # prefijo elegido por el usuario (proyecto, fecha, capítulo…)
+    prefix_disk: Optional[str] = None   # prefijo con el que ya empieza el archivo en disco
     analyzed: bool = False             # True cuando pasó por sincronizar / ordenar
     slate_thumb: Optional[bytes] = None
 
