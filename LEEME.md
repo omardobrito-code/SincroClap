@@ -1,8 +1,26 @@
-# SincroClap 0.9.0
+# SincroClap 0.10.0
 
 Sincronización masiva de audio y video para DaVinci Resolve, Premiere Pro y Final Cut Pro (Windows y macOS).
 
 La app analiza una carpeta de videos y una de audios del grabador, encuentra qué audio corresponde a cada clip y en qué punto exacto coincide, y entrega la **línea de tiempo** lista para importar (FCPXML para Resolve y Final Cut, XML para Premiere), más un **informe** con cada par, el método usado y el nivel de confianza.
+
+## Proyectos
+
+En el menú **Archivo**:
+
+- **Nuevo proyecto…** (Ctrl+N): pedís nombre y ubicación y se crea el archivo `Nombre.sincroclap`.
+- **Abrir proyecto…** (Ctrl+O) y **Abrir reciente**: retomás un trabajo guardado.
+- **Guardar proyecto** (Ctrl+S) y **Guardar proyecto como…** (Ctrl+Shift+S): este último pide nombre y ubicación nuevos.
+
+El proyecto guarda:
+
+- las carpetas de video y audio;
+- todas las opciones (sincronización, nombre de la línea de tiempo, carpeta de salida, formatos, multitrack);
+- la clasificación de cada archivo: valoración, escena/plano/toma, mic, prefijo y los nombres escritos que todavía no aplicaste.
+
+Las carpetas quedan anotadas también en forma relativa al proyecto. Si guardás el proyecto en el mismo disco que el material y el disco cambia de letra o de computadora, igual las encuentra.
+
+Al abrir la app se reabre el último proyecto. El título de la ventana muestra el proyecto y un **●** si hay cambios sin guardar. Si cerrás con cambios pendientes, la app pregunta si querés guardarlos.
 
 ## Dos pasos: clasificar y, si querés, sincronizar u ordenar
 

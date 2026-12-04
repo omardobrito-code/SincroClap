@@ -8,11 +8,11 @@ import traceback
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QRegularExpression, QSettings, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QRegularExpressionValidator
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QIcon, QKeySequence, QRegularExpressionValidator
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QSplitter, 
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame,
     QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
-    QProgressBar, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QProgressBar, QPushButton, QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from . import __version__
@@ -27,6 +27,7 @@ from .catalog import AudioRow
 from .engine import SyncResult
 from .media import probe, scan_folder
 from .groups import MIC_PRESETS
+from . import project as projmod
 from .report import METHOD_LABEL, STATUS_LABEL
 
 MODES = [("auto", "Automático: forma de onda y, si falla, claqueta"),
@@ -73,6 +74,14 @@ QProgressBar::chunk { background: #f2b544; border-radius: 5px; }
 QTableWidget { background: #1d1e21; color: #e9e7e2; gridline-color: #2c2d31; border: 1px solid #2c2d31; border-radius: 8px; font-size: 12px; }
 QHeaderView::section { background: #222326; color: #9c9a94; border: none; border-bottom: 1px solid #2c2d31; padding: 6px; font-size: 11px; font-weight: 600; }
 QTableWidget::item:selected { background: #2f3035; }
+QMenuBar { background: #17181a; color: #e9e7e2; font-size: 13px; padding: 2px 8px; }
+QMenuBar::item { padding: 4px 10px; border-radius: 4px; }
+QMenuBar::item:selected { background: #2c2d31; }
+QMenu { background: #222326; color: #e9e7e2; border: 1px solid #3a3b3f; padding: 4px; }
+QMenu::item { padding: 6px 24px 6px 18px; border-radius: 4px; }
+QMenu::item:selected { background: #3a3b3f; }
+QMenu::item:disabled { color: #6b6a66; }
+QMenu::separator { height: 1px; background: #3a3b3f; margin: 4px 8px; }
 """
 
 STATUS_COLOR = {"ok": "#6fd39f", "revisar": "#f0c065", "fallo": "#f2a49d"}
@@ -119,21 +128,25 @@ class DropZone(QFrame):
         super().__init__(parent)
         self.setObjectName("drop")
         self.setAcceptDrops(True)
-        self.setMinimumHeight(120)
+        self.setMinimumHeight(96)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self.path: str = ""
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(18, 14, 18, 14)
+        lay.setContentsMargins(14, 10, 14, 10); lay.setSpacing(6)
         self.t = QLabel(title); self.t.setObjectName("dropTitle")
         self.hint = hint
         self.p = QLabel(hint); self.p.setObjectName("hint"); self.p.setWordWrap(True)
-        btn = QPushButton("Elegir carpeta…")
+        self.p.setMinimumWidth(60)
+        self.p.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        btn = QPushButton("Elegir…")
         btn.clicked.connect(self.choose)
-        row = QHBoxLayout(); row.addStretch(1); row.addWidget(btn)
-        lay.addWidget(self.t); lay.addWidget(self.p, 1); lay.addLayout(row)
+        row = QHBoxLayout(); row.addWidget(self.t, 1); row.addWidget(btn)
+        lay.addLayout(row); lay.addWidget(self.p, 1)
 
     def set_path(self, path: str):
         self.path = path
         self.p.setText(path or self.hint)
+        self.p.setToolTip(path)
         self.p.setObjectName("dropPath" if path else "hint")
         self.setProperty("filled", bool(path))
         for w in (self, self.p):
@@ -227,8 +240,8 @@ class MainWindow(QMainWindow):
         root = QWidget(); root.setObjectName("root")
         self.setCentralWidget(root)
         lay = QVBoxLayout(root)
-        lay.setContentsMargins(24, 20, 24, 20)
-        lay.setSpacing(14)
+        lay.setContentsMargins(20, 10, 20, 12)
+        lay.setSpacing(10)
 
         title = QLabel("SincroClap"); title.setObjectName("title")
         sub = QLabel("Sincronización masiva de audio y video para DaVinci Resolve, Premiere y Final Cut · forma de onda, claqueta y multitrack")
@@ -244,32 +257,40 @@ class MainWindow(QMainWindow):
         head.addLayout(texts, 1)
         lay.addLayout(head)
 
-        zones = QHBoxLayout(); zones.setSpacing(14)
+        # Arriba: carpetas de video y audio (izquierda) y opciones de la línea de tiempo (derecha)
+        top = QHBoxLayout(); top.setSpacing(14)
+        zones = QHBoxLayout(); zones.setSpacing(10)
         self.vzone = DropZone("🎬  Carpeta de VIDEO", "Arrastrá acá la carpeta con los clips de cámara")
         self.azone = DropZone("🎙  Carpeta de AUDIO", "Arrastrá acá la carpeta con los audios del grabador")
-        zones.addWidget(self.vzone); zones.addWidget(self.azone)
-        lay.addLayout(zones)
+        zones.addWidget(self.vzone, 1); zones.addWidget(self.azone, 1)
+        top.addLayout(zones, 1)
 
-        grid = QGridLayout(); grid.setHorizontalSpacing(12); grid.setVerticalSpacing(8)
-        grid.addWidget(QLabel("Sincronización"), 0, 0)
+        cfg = QGridLayout(); cfg.setHorizontalSpacing(10); cfg.setVerticalSpacing(8)
+        cfg.addWidget(QLabel("Sincronización"), 0, 0)
         self.mode = QComboBox()
         for key, label in MODES:
             self.mode.addItem(label, key)
-        grid.addWidget(self.mode, 0, 1, 1, 3)
+        self.mode.setMinimumWidth(120)
+        cfg.addWidget(self.mode, 0, 1, 1, 3)
 
-        grid.addWidget(QLabel("Línea de tiempo"), 1, 0)
+        cfg.addWidget(QLabel("Línea de tiempo"), 1, 0)
         self.name = QLineEdit(); self.name.setPlaceholderText("Nombre (por defecto: Sincro + carpeta de video)")
-        grid.addWidget(self.name, 1, 1)
-        grid.addWidget(QLabel("Buscar claqueta en"), 1, 2)
+        cfg.addWidget(self.name, 1, 1)
+        cfg.addWidget(QLabel("Buscar claqueta en"), 1, 2)
         self.secs = QDoubleSpinBox(); self.secs.setRange(5, 300); self.secs.setValue(45); self.secs.setSuffix(" s")
         self.secs.setToolTip("Segundos al inicio (y al final, para claqueta de cola) donde buscar el golpe")
-        grid.addWidget(self.secs, 1, 3)
+        cfg.addWidget(self.secs, 1, 3)
 
-        grid.addWidget(QLabel("Guardar en"), 2, 0)
+        cfg.addWidget(QLabel("Guardar en"), 2, 0)
         self.out = QLineEdit(); self.out.setPlaceholderText("Por defecto: carpeta nueva junto a la de video")
-        grid.addWidget(self.out, 2, 1, 1, 2)
+        cfg.addWidget(self.out, 2, 1, 1, 2)
         ob = QPushButton("Elegir…"); ob.clicked.connect(self.choose_out)
-        grid.addWidget(ob, 2, 3)
+        cfg.addWidget(ob, 2, 3)
+        cfg.setColumnStretch(1, 1)
+        top.addLayout(cfg, 1)
+        lay.addLayout(top)
+
+        grid = QGridLayout(); grid.setHorizontalSpacing(12); grid.setVerticalSpacing(8)
 
         self.inc = QCheckBox("Incluir en la línea de tiempo los videos que no se pudieron sincronizar (con marcador)")
         self.inc.setChecked(True)
@@ -387,7 +408,10 @@ class MainWindow(QMainWindow):
         self.table.installEventFilter(self)      # barra espaciadora = reproducir / pausa
         split = QSplitter(Qt.Horizontal)
         split.addWidget(self.table)
-        split.addWidget(self.preview)
+        pscroll = QScrollArea(); pscroll.setWidget(self.preview); pscroll.setWidgetResizable(True)
+        pscroll.setFrameShape(QFrame.NoFrame); pscroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        pscroll.setStyleSheet("QScrollArea { background: transparent; }")
+        split.addWidget(pscroll)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 2)
         split.setSizes([800, 500])
@@ -434,9 +458,22 @@ class MainWindow(QMainWindow):
         self.loader: LoadWorker | None = None
         self.vzone.changed.connect(lambda *_: self.load_list())
         self.azone.changed.connect(lambda *_: self.load_list())
+        self.project_path: Path | None = None
+        self._proj_files = None          # clasificación del proyecto a aplicar cuando termine de leer la lista
+        self._proj_dirty = False
+        self._build_menu()
+        for sig in (self.mode.currentIndexChanged, self.name.textChanged, self.out.textChanged,
+                    self.secs.valueChanged, self.vzone.changed, self.azone.changed):
+            sig.connect(self._mark_project)
+        for cb in (self.inc, self.f_fcp, self.f_ppro, self.mt_group, self.mt_extra):
+            cb.toggled.connect(self._mark_project)
         self._ready()
-        if self.vzone.path or self.azone.path:
+        last = self.settings.value("proyecto", "", str)
+        if last and Path(last).is_file():
+            QTimer.singleShot(0, lambda: self.open_project(last, ask=False))
+        elif self.vzone.path or self.azone.path:
             self.load_list()
+        self._update_title()
 
     def eventFilter(self, obj, ev):
         # Con una fila seleccionada, la barra espaciadora reproduce / pausa (salvo al editar una celda)
@@ -460,6 +497,236 @@ class MainWindow(QMainWindow):
                     ed.clear()
                 return True
         return super().eventFilter(obj, ev)
+
+    # ------------------------------------------------------------------ proyecto
+    def _build_menu(self):
+        mb = self.menuBar()
+        m = mb.addMenu("&Archivo")
+
+        def act(text, slot, key=None, tip=""):
+            a = QAction(text, self)
+            if key:
+                a.setShortcut(QKeySequence(key))
+            a.setStatusTip(tip)
+            a.triggered.connect(lambda _=False: slot())
+            m.addAction(a)
+            return a
+        act("Nuevo proyecto…", self.new_project, QKeySequence.New, "Crear un proyecto con nombre y ubicación")
+        act("Abrir proyecto…", self.choose_project, QKeySequence.Open)
+        self.recent_menu = m.addMenu("Abrir reciente")
+        self.recent_menu.aboutToShow.connect(self._fill_recent)
+        m.addSeparator()
+        act("Guardar proyecto", self.save_project, QKeySequence.Save)
+        act("Guardar proyecto como…", self.save_project_as, QKeySequence.SaveAs)
+        m.addSeparator()
+        act("Salir", self.close, QKeySequence.Quit)
+
+    def _fill_recent(self):
+        self.recent_menu.clear()
+        rec = [p for p in self._recent() if Path(p).is_file()]
+        if not rec:
+            a = self.recent_menu.addAction("(sin proyectos recientes)"); a.setEnabled(False)
+        for p in rec:
+            a = self.recent_menu.addAction(f"{Path(p).stem}   —   {Path(p).parent}")
+            a.triggered.connect(lambda _=False, p=p: self.open_project(p))
+
+    def _recent(self) -> list:
+        v = self.settings.value("recientes", [])
+        if isinstance(v, str):
+            v = [v] if v else []
+        return [str(x) for x in (v or [])]
+
+    def _remember_project(self, path: Path):
+        rec = [str(path)] + [p for p in self._recent() if p != str(path)]
+        self.settings.setValue("recientes", rec[:10])
+        self.settings.setValue("proyecto", str(path))
+
+    def _mark_project(self, *_):
+        if getattr(self, "_loading_project", False) or not hasattr(self, "project_path"):
+            return
+        self._proj_dirty = True
+        self._update_title()
+
+    def _update_title(self):
+        t = f"SincroClap {__version__}"
+        if getattr(self, "project_path", None):
+            t += f"  —  {self.project_path.stem}" + ("  ●" if self._proj_dirty else "")
+        self.setWindowTitle(t)
+
+    def _project_settings(self) -> dict:
+        d = {"modo": self.mode.currentData(), "linea_de_tiempo": self.name.text().strip(),
+             "guardar_en": self.out.text().strip(), "buscar_claqueta_s": self.secs.value(),
+             "incluir_sin_sincro": self.inc.isChecked(), "mostrar": self.show_kind.currentData()}
+        for k, cb in self._checks():
+            d[k] = cb.isChecked()
+        return d
+
+    def _apply_project_settings(self, d: dict):
+        idx = self.mode.findData(d.get("modo", "auto"))
+        self.mode.setCurrentIndex(max(0, idx))
+        self.name.setText(d.get("linea_de_tiempo", ""))
+        self.out.setText(d.get("guardar_en", ""))
+        self.secs.setValue(float(d.get("buscar_claqueta_s", 45)))
+        self.inc.setChecked(bool(d.get("incluir_sin_sincro", True)))
+        for k, cb in self._checks():
+            cb.setChecked(bool(d.get(k, True)))
+        i = self.show_kind.findData(d.get("mostrar", "all"))
+        self.show_kind.setCurrentIndex(max(0, i))
+
+    def _confirm_discard(self, action: str) -> bool:
+        """Antes de cerrar, abrir o crear otro proyecto: ofrece guardar lo que no se guardó."""
+        pend = any(getattr(r, "pending_name", None) for r in self.rows)
+        if self.project_path is not None:
+            changed = self._proj_dirty           # los nombres pendientes también se guardan en el proyecto
+        else:                            # sin proyecto: solo si hay clasificación o nombres sin guardar
+            changed = pend or (bool(self.rows) and getattr(self, "_unsaved", False))
+        if not changed:
+            return True
+        name = self.project_path.stem if self.project_path else "sin guardar"
+        r = QMessageBox.question(self, "Cambios sin guardar",
+                                 f"El proyecto «{name}» tiene cambios sin guardar.\n¿Guardarlo antes de {action}?",
+                                 QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
+        if r == QMessageBox.Cancel:
+            return False
+        if r == QMessageBox.Save:
+            return self.save_project()
+        return True
+
+    def new_project(self):
+        if not self._confirm_discard("crear uno nuevo"):
+            return
+        dlg = ProjectDialog(self, "Nuevo proyecto", "Crear", "", self._default_project_dir())
+        if dlg.exec() != QDialog.Accepted:
+            return
+        self._loading_project = True
+        try:
+            self.preview.release()
+            for z in (self.vzone, self.azone):
+                z.blockSignals(True); z.set_path(""); z.blockSignals(False)
+            self._apply_project_settings({})
+            self.job = None
+            self._fill_rows([])
+            self.summary.setText("")
+            self._unsaved = False
+            self._update_save()
+        finally:
+            self._loading_project = False
+        self.project_path = dlg.path
+        self.settings.setValue("video", ""); self.settings.setValue("audio", "")
+        self._ready()
+        if self._write_project(dlg.path):
+            self.status.setText(f"Proyecto «{dlg.path.stem}» creado. Elegí la carpeta de video y la de audio.")
+
+    def choose_project(self):
+        start = str(self.project_path.parent) if self.project_path else self._default_project_dir()
+        f, _ = QFileDialog.getOpenFileName(self, "Abrir proyecto", start,
+                                           f"Proyectos de SincroClap (*{projmod.EXT});;Todos los archivos (*)")
+        if f:
+            self.open_project(f)
+
+    def open_project(self, path, ask: bool = True):
+        if ask and not self._confirm_discard("abrir otro"):
+            return
+        path = Path(path)
+        try:
+            data = projmod.load(path)
+        except projmod.ProjectError as e:
+            QMessageBox.warning(self, "Abrir proyecto", str(e))
+            return
+        self._loading_project = True
+        try:
+            self.preview.release()
+            self._apply_project_settings(data["settings"])
+            for z, p in ((self.vzone, data["video"]), (self.azone, data["audio"])):
+                z.blockSignals(True); z.set_path(p); z.blockSignals(False)
+            self.job = None
+            self._unsaved = False
+            self._fill_rows([])
+            self._proj_files = data["files"]
+        finally:
+            self._loading_project = False
+        self.project_path = path
+        self._proj_dirty = False
+        self._remember_project(path)
+        self._update_title()
+        self._ready()
+        missing = [k for k, p in (("video", data["video"]), ("audio", data["audio"])) if p and not Path(p).is_dir()]
+        if self.vzone.path or self.azone.path:
+            self.load_list()
+        else:
+            self._proj_files = None
+        self.status.setText(f"Proyecto «{path.stem}» abierto."
+                            + (f" No se encuentra la carpeta de {' ni la de '.join(missing)}: elegila de nuevo."
+                               if missing else ""))
+
+    def save_project(self) -> bool:
+        if self.project_path is None:
+            return self.save_project_as()
+        return self._write_project(self.project_path)
+
+    def save_project_as(self) -> bool:
+        cur = self.project_path
+        name = cur.stem if cur else (self.name.text().strip() or (Path(self.vzone.path).name if self.vzone.path else ""))
+        folder = str(cur.parent) if cur else self._default_project_dir()
+        dlg = ProjectDialog(self, "Guardar proyecto como", "Guardar", name, folder)
+        if dlg.exec() != QDialog.Accepted:
+            return False
+        return self._write_project(dlg.path)
+
+    def _default_project_dir(self) -> str:
+        if self.vzone.path and Path(self.vzone.path).is_dir():
+            return str(Path(self.vzone.path).parent)
+        d = self.settings.value("carpeta_proyectos", "", str)
+        return d if d and Path(d).is_dir() else str(Path.home())
+
+    def _write_project(self, path: Path) -> bool:
+        try:
+            projmod.save(path, video=self.vzone.path, audio=self.azone.path, settings=self._project_settings(),
+                         rows=self.rows, last_output=str(self.job.out_dir) if self.job else None)
+        except OSError as e:
+            QMessageBox.warning(self, "Guardar proyecto", f"No se pudo guardar el proyecto:\n{e}")
+            return False
+        self.project_path = Path(path)
+        self._proj_dirty = False
+        self.settings.setValue("carpeta_proyectos", str(Path(path).parent))
+        self._remember_project(Path(path))
+        self._update_title()
+        self.status.setText(f"Proyecto guardado: {path}")
+        return True
+
+    def _apply_project_files(self, rows: list):
+        """Clasificación guardada en el proyecto (valoración, claqueta, mic, prefijo, nombres pendientes)."""
+        files, self._proj_files = self._proj_files, None
+        if not files:
+            return
+        for r in rows:
+            vid = is_video(r)
+            folder = self.vzone.path if vid else self.azone.path
+            info = row_info(r)
+            try:
+                key = str(info.path.relative_to(folder)) if folder else info.name
+            except ValueError:
+                key = str(info.path)
+            e = files["video" if vid else "audio"].get(key)
+            if not e:
+                continue
+            if e["rating"]:
+                r.rating = e["rating"]
+            if e["slate"] is not None:
+                r.slate = e["slate"]
+            if e["mic"] and not vid:
+                r.info.mic = e["mic"]
+            if e["prefix"]:
+                r.prefix = e["prefix"]
+            if e["pending"] and e["pending"] != info.name:
+                r.pending_name = e["pending"]
+
+    def closeEvent(self, e):
+        if not self._confirm_discard("salir"):
+            e.ignore()
+            return
+        self.preview.release()
+        super().closeEvent(e)
 
     # ------------------------------------------------------------------ lista de archivos
     def load_list(self):
@@ -511,6 +778,8 @@ class MainWindow(QMainWindow):
                 if not is_video(r) and src.info.mic:
                     r.info.mic = src.info.mic
             r.prefix_disk = disk_prefix(r)
+        if self._proj_files is not None:
+            self._apply_project_files(rows)
         for b in (self.open_report, self.open_folder, self.reexport):
             b.setEnabled(False)
         self._fill_rows(rows)
@@ -518,6 +787,7 @@ class MainWindow(QMainWindow):
         n_saved = sum(1 for r in rows if row_path(r) in saved)
         self.summary.setText(f"{len(videos)} videos · {len(audios)} audios" +
                              (f" · {n_saved} con clasificación guardada" if n_saved else ""))
+        self._update_save()
 
     def _manual_pairs(self) -> dict:
         """Videos y audios con la misma escena / plano / toma: verificados a mano como la misma toma."""
@@ -841,6 +1111,7 @@ class MainWindow(QMainWindow):
         self._dirty()
 
     def _dirty(self):
+        self._mark_project()
         if self.job:
             self.reexport.setText("Exportar… ●")
         self._update_save(force=True)
@@ -1161,6 +1432,63 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Exportar", "No hay clips con esa valoración: no se generó ninguna línea de tiempo.")
 
 
+class ProjectDialog(QDialog):
+    """Nombre y ubicación del archivo de proyecto (crear / guardar como)."""
+
+    def __init__(self, parent, title: str, ok_text: str, name: str, folder: str):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setMinimumWidth(560)
+        self.path: Path | None = None
+        lay = QVBoxLayout(self)
+        g = QGridLayout(); g.setHorizontalSpacing(10); g.setVerticalSpacing(10)
+        g.addWidget(QLabel("Nombre"), 0, 0)
+        self.e_name = QLineEdit(name); self.e_name.setPlaceholderText("ej. Ocarina – Jornada 1")
+        g.addWidget(self.e_name, 0, 1, 1, 2)
+        g.addWidget(QLabel("Ubicación"), 1, 0)
+        self.e_dir = QLineEdit(folder)
+        g.addWidget(self.e_dir, 1, 1)
+        b = QPushButton("Elegir…"); b.clicked.connect(self._choose)
+        g.addWidget(b, 1, 2)
+        g.setColumnStretch(1, 1)
+        lay.addLayout(g)
+        self.info = QLabel(""); self.info.setObjectName("hint"); self.info.setWordWrap(True)
+        lay.addWidget(self.info)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText(ok_text)
+        bb.button(QDialogButtonBox.Cancel).setText("Cancelar")
+        bb.accepted.connect(self._accept); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.e_name.textChanged.connect(self._preview); self.e_dir.textChanged.connect(self._preview)
+        self._preview()
+        self.e_name.setFocus(); self.e_name.selectAll()
+
+    def _choose(self):
+        d = QFileDialog.getExistingDirectory(self, "Ubicación del proyecto", self.e_dir.text() or str(Path.home()))
+        if d:
+            self.e_dir.setText(d)
+
+    def _preview(self):
+        n, d = self.e_name.text().strip(), self.e_dir.text().strip()
+        self.info.setText(f"Se guarda como: {projmod.project_path(d, n)}" if n and d else
+                          "Escribí un nombre y elegí la carpeta donde guardar el proyecto.")
+
+    def _accept(self):
+        n, d = self.e_name.text().strip(), self.e_dir.text().strip()
+        if not projmod.valid_name(n):
+            QMessageBox.information(self, "Nombre", "Escribí un nombre válido (sin los caracteres < > : \" / \\ | ? *).")
+            return
+        if not d or not Path(d).is_dir():
+            QMessageBox.information(self, "Ubicación", "Elegí una carpeta que exista.")
+            return
+        p = projmod.project_path(d, n)
+        if p.exists() and QMessageBox.question(self, "Reemplazar", f"Ya existe «{p.name}» en esa carpeta. ¿Reemplazarlo?") \
+                != QMessageBox.Yes:
+            return
+        self.path = p
+        self.accept()
+
+
 class ExportDialog(QDialog):
     """Elegir qué líneas de tiempo generar y qué tomas incluir según su valoración."""
 
@@ -1352,6 +1680,9 @@ def main() -> int:
     app.setStyleSheet(STYLE)
     w = MainWindow()
     w.show()
+    arg = next((a for a in sys.argv[1:] if a.lower().endswith(projmod.EXT) and Path(a).is_file()), None)
+    if arg:
+        QTimer.singleShot(50, lambda: w.open_project(arg, ask=False))
     return app.exec()
 
 
