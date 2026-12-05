@@ -545,7 +545,7 @@ class MainWindow(QMainWindow):
 
     def eventFilter(self, obj, ev):
         # Con una fila seleccionada, la barra espaciadora reproduce / pausa (salvo al editar una celda)
-        keys = {Qt.Key_Space: None, Qt.Key_J: -1, Qt.Key_K: 0, Qt.Key_L: 1}
+        keys = {Qt.Key_Space: None, Qt.Key_J: -1, Qt.Key_K: 0, Qt.Key_L: 1, Qt.Key_Home: "start", Qt.Key_End: "end"}
         if obj is self.table and ev.type() == QEvent.KeyPress and ev.key() in keys \
                 and not ev.modifiers() and self.table.state() != QAbstractItemView.EditingState:
             row = self.table.currentRow()
@@ -553,7 +553,14 @@ class MainWindow(QMainWindow):
                 if self.preview.result is not self.rows[row]:
                     self.on_row_selected(row, 0, -1, -1)
                 d = keys[ev.key()]
-                self.preview.toggle() if d is None else self.preview.shuttle(d)
+                if d is None:
+                    self.preview.toggle()
+                elif d == "start":
+                    self.preview.go_start()
+                elif d == "end":
+                    self.preview.go_end()
+                else:
+                    self.preview.shuttle(d)
                 return True
         # Enter sobre una celda editable: abre la edición con el texto borrado para escribir el nuevo
         # (Esc cancela y deja el valor anterior)

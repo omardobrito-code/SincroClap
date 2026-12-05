@@ -147,6 +147,10 @@ class Preview(QFrame):
         self.b_next = QPushButton("1 fr ▶︎"); self.b_next.setToolTip("Avanzar un cuadro (tecla →)")
         self.b_back5 = QPushButton("−5 s"); self.b_back5.setToolTip("Retroceder 5 segundos")
         self.b_fwd5 = QPushButton("+5 s"); self.b_fwd5.setToolTip("Avanzar 5 segundos")
+        self.b_start = QPushButton("⏮"); self.b_start.setToolTip("Ir al principio del clip (Inicio o ↑)")
+        self.b_end = QPushButton("⏭"); self.b_end.setToolTip("Ir al final del clip (Fin o ↓)")
+        self.b_start.clicked.connect(self.go_start)
+        self.b_end.clicked.connect(self.go_end)
         self.b_back5.clicked.connect(lambda: self.jump(-5.0))
         self.b_fwd5.clicked.connect(lambda: self.jump(5.0))
         self.time = QLabel("00:00:00:00"); self.time.setObjectName("timecode")
@@ -154,9 +158,9 @@ class Preview(QFrame):
         self.b_prev.clicked.connect(lambda: self.step(-1))
         self.b_next.clicked.connect(lambda: self.step(1))
         self.b_play.clicked.connect(self.toggle)
-        for b in (self.b_back5, self.b_prev, self.b_next, self.b_fwd5):
+        for b in (self.b_start, self.b_back5, self.b_prev, self.b_next, self.b_fwd5, self.b_end):
             b.setObjectName("transport")
-        for b in (self.b_back5, self.b_prev, self.b_play, self.b_next, self.b_fwd5):
+        for b in (self.b_start, self.b_back5, self.b_prev, self.b_play, self.b_next, self.b_fwd5, self.b_end):
             mid.addWidget(b)
         left.addWidget(self.time); left.addWidget(self.speed); left.addStretch(1)
         # Volumen (se recuerda entre sesiones)
@@ -264,6 +268,8 @@ class Preview(QFrame):
         self._rev = QTimer(self); self._rev.setInterval(60); self._rev.timeout.connect(self._rev_tick)
         self._rev_t0, self._rev_p0 = 0.0, 0
         QShortcut(QKeySequence(Qt.Key_Up), self, activated=self.go_start, context=Qt.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence(Qt.Key_Home), self, activated=self.go_start, context=Qt.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence(Qt.Key_End), self, activated=self.go_end, context=Qt.WidgetWithChildrenShortcut)
         QShortcut(QKeySequence(Qt.Key_Down), self, activated=self.go_end, context=Qt.WidgetWithChildrenShortcut)
         QShortcut(QKeySequence(Qt.Key_Left), self, activated=lambda: self.step(-1), context=Qt.WidgetWithChildrenShortcut)
         QShortcut(QKeySequence(Qt.Key_Right), self, activated=lambda: self.step(1), context=Qt.WidgetWithChildrenShortcut)
@@ -271,7 +277,8 @@ class Preview(QFrame):
 
     # ------------------------------------------------------------------ carga
     def _enable(self, on: bool):
-        for w in (self.source, self.slider, self.b_prev, self.b_play, self.b_next, self.b_back5, self.b_fwd5, self.e_scene, self.e_shot,
+        for w in (self.source, self.slider, self.b_prev, self.b_play, self.b_next, self.b_back5, self.b_fwd5,
+                  self.b_start, self.b_end, self.e_scene, self.e_shot,
                   self.e_take, self.b_apply, self.b_mark, self.b_open, *self.r_btns.values()):
             w.setEnabled(on)
         self._update_clap_ui()
@@ -606,7 +613,7 @@ class Preview(QFrame):
         fs = 13 if tiny else (14 if narrow else 15)
         pad = 4 if tiny else (6 if narrow else 8)
         mw = 30 if tiny else (40 if narrow else 58)
-        for b in (self.b_back5, self.b_prev, self.b_next, self.b_fwd5):
+        for b in (self.b_start, self.b_back5, self.b_prev, self.b_next, self.b_fwd5, self.b_end):
             b.setStyleSheet(f"min-height:{bh}px; max-height:{bh}px; min-width:{mw}px; font-size:{fs}px; padding:0 {pad}px;")
         self.b_play.setStyleSheet(f"min-height:{bh}px; max-height:{bh}px; min-width:{mw + 8}px; "
                                   f"font-size:{fs + 5}px; padding:0 {pad}px;")
