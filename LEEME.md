@@ -1,4 +1,4 @@
-# SincroClap 0.14.0
+# SincroClap 0.14.1
 
 Sincronización masiva de audio y video para DaVinci Resolve, Premiere Pro y Final Cut Pro (Windows y macOS).
 
@@ -15,6 +15,7 @@ Arriba de la lista hay una barra para cambiar varios archivos a la vez:
 
 Elegí lo que quieras cambiar, tildá los archivos en la primera columna (o seleccioná filas) y tocá **Aplicar cambios**. Eso aplica lo elegido, renombra lo que tenga un nombre nuevo pendiente y guarda la clasificación.
 
+- **Audios vinculados:** los audios de una toma van siempre debajo de su video, marcados con **↳**: los sincronizados (con sus pistas y grabadores extra) o, antes de sincronizar, los que tienen la misma escena / plano / toma. Al ordenar por columnas se mueven junto con su video. Un audio largo que cubre varias tomas aparece debajo de la primera.
 - **Ordenar:** clic en el título de cualquier columna (Tipo, Archivo, Prefijo, Valoración, Escena, Duración…) ordena la lista, como en el Explorador. Otro clic invierte el orden y los vacíos van siempre al final.
 - **Gamma y espacio de color:** se detectan solos cuando el archivo lo informa (por ejemplo, el XML de las cámaras Sony o las marcas HLG / PQ del video). Lo que pongas a mano se ve en violeta y se guarda con la clasificación y en el proyecto.
 - **En DaVinci Resolve:** el script los carga como metadatos (Gamma Notes / Color Space Notes) y, si el proyecto usa gestión de color de DaVinci, como **Input Color Space** del clip. La valoración va al campo **Tag**: Buena = Good Take, No = Rejected, Revisar y sin valorar = Untagged.

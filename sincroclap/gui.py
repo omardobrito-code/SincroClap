@@ -26,7 +26,7 @@ from . import catalog
 from .catalog import AudioRow
 from .engine import SyncResult
 from .media import probe, scan_folder
-from .groups import MIC_PRESETS
+from .groups import MIC_PRESETS, mic_key
 from .colorinfo import GAMMAS, SPACES
 from . import project as projmod
 from .report import METHOD_LABEL, STATUS_LABEL
@@ -903,6 +903,34 @@ class MainWindow(QMainWindow):
                              (f" · {n_saved} con clasificación guardada" if n_saved else ""))
         self._update_save()
 
+    def _links(self, rows) -> dict:
+        """{id(fila de video): [filas de audio vinculadas]}: los audios sincronizados con el video (y sus pistas
+        y grabadores extra) o, si todavía no se sincronizó, los que tienen su misma escena / plano / toma."""
+        by_path = {row_info(r).path: r for r in rows if not is_video(r)}
+        vids = [r for r in rows if is_video(r)]
+        links: dict = {}
+        taken: set = set()
+        for v in vids:
+            if v.analyzed and v.audio is not None and v.offset is not None:
+                for m in list(v.audio.members) + [m for e in v.extras for m in e.audio.members]:
+                    a = by_path.get(m.path)
+                    if a is not None and id(a) not in taken:
+                        links.setdefault(id(v), []).append(a)
+                        taken.add(id(a))
+        by_key: dict = {}
+        for a in by_path.values():
+            k = slate_key(a.slate)
+            if k:
+                by_key.setdefault(k, []).append(a)
+        for v in vids:
+            if id(v) in links:
+                continue
+            for a in sorted(by_key.get(slate_key(v.slate), []), key=lambda a: mic_key(a.info)):
+                if id(a) not in taken:
+                    links.setdefault(id(v), []).append(a)
+                    taken.add(id(a))
+        return links
+
     def _manual_pairs(self) -> dict:
         """Videos y audios con la misma escena / plano / toma: verificados a mano como la misma toma."""
         audios: dict = {}
@@ -1216,14 +1244,23 @@ class MainWindow(QMainWindow):
                 return (0, st, sk, r.video.name.lower())
             return (1, 0, (True,), r.info.name.lower())
 
+        # Los audios vinculados a un video van siempre debajo de él, también al ordenar por columnas:
+        # se ordenan los videos (y los audios sueltos) y cada video arrastra a sus audios.
+        links = self._links(rows)
+        self._linked_ids = {id(a) for lst in links.values() for a in lst}
+        units = [r for r in rows if is_video(r) or id(r) not in self._linked_ids]
         if getattr(self, "_sort", None):
             col, asc = self._sort
-            filled = [r for r in rows if self._sort_value(r, col) is not None]
-            empty = [r for r in rows if self._sort_value(r, col) is None]
+            filled = [r for r in units if self._sort_value(r, col) is not None]
+            empty = [r for r in units if self._sort_value(r, col) is None]
             filled.sort(key=lambda r: self._sort_value(r, col), reverse=not asc)
-            self.rows = filled + sorted(empty, key=key)     # los vacíos siempre al final
+            units = filled + sorted(empty, key=key)     # los vacíos siempre al final
         else:
-            self.rows = sorted(rows, key=key)
+            units = sorted(units, key=key)
+        self.rows = []
+        for u in units:
+            self.rows.append(u)
+            self.rows.extend(links.get(id(u), []))
         self.table.blockSignals(True)
         self.table.setRowCount(len(self.rows))
         for i, r in enumerate(self.rows):
@@ -1262,7 +1299,10 @@ class MainWindow(QMainWindow):
         chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
         chk.setCheckState(Qt.Checked if getattr(r, "_checked", False) else Qt.Unchecked)
         t.setItem(i, C_CHK, chk)
-        t.setItem(i, C_TYPE, self._cell("🎬 Video" if vid else "🎙 Audio", color="#9c9a94"))
+        linked = id(r) in getattr(self, "_linked_ids", set())
+        t.setItem(i, C_TYPE, self._cell("🎬 Video" if vid else ("   ↳ 🎙 Audio" if linked else "🎙 Audio"),
+                                        color="#9c9a94",
+                                        tip="Audio vinculado al video de arriba" if linked else None))
         pend = getattr(r, "pending_name", None)
         t.setItem(i, C_NAME, self._cell(pend or info.name, editable=True,
                                          color=STATUS_COLOR["revisar"] if pend else None,
