@@ -154,7 +154,7 @@ class FullscreenMonitor(QWidget):
     def update_bar(self, timecode: str, name: str, lut: str, playing: bool, volume: str = ""):
         state = "⏸" if playing else "▶"
         self.bar.setText(f"{state}  {timecode}   ·   {name}   ·   LUT: {lut}   ·   Vol: {volume}      "
-                         "Espacio ▶/⏸  ·  J K L  ·  ← → cuadro  ·  Inicio/Fin o ↑ ↓  ·  + − volumen  ·  M silencio  ·  "
+                         "Espacio ▶/⏸  ·  J K L  ·  ← → cuadro  ·  Inicio/Fin del clip  ·  RePág/AvPág clip anterior/siguiente  ·  + − volumen  ·  M silencio  ·  "
                          "C ir a claqueta  ·  X marcar claqueta  ·  Esc salir")
 
     def keyPressEvent(self, e):
@@ -177,6 +177,10 @@ class FullscreenMonitor(QWidget):
             self.preview.shuttle(0)
         elif k == Qt.Key_L:
             self.preview.shuttle(1)
+        elif k == Qt.Key_PageUp:
+            self.preview.navigate.emit(-1)
+        elif k == Qt.Key_PageDown:
+            self.preview.navigate.emit(1)
         elif k in (Qt.Key_Up, Qt.Key_Home):
             self.preview.go_start()
         elif k in (Qt.Key_Down, Qt.Key_End):

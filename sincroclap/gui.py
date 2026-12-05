@@ -442,6 +442,7 @@ class MainWindow(QMainWindow):
         self.preview.slate_edited.connect(self.on_preview_slate)
         self.preview.rating_set.connect(self.set_rating)
         self.preview.clap_changed.connect(lambda r: self._dirty())
+        self.preview.navigate.connect(self.goto_clip)
         self.table.currentCellChanged.connect(self.on_row_selected)
         self.table.installEventFilter(self)      # barra espaciadora = reproducir / pausa
         split = QSplitter(Qt.Horizontal)
@@ -545,7 +546,8 @@ class MainWindow(QMainWindow):
 
     def eventFilter(self, obj, ev):
         # Con una fila seleccionada, la barra espaciadora reproduce / pausa (salvo al editar una celda)
-        keys = {Qt.Key_Space: None, Qt.Key_J: -1, Qt.Key_K: 0, Qt.Key_L: 1, Qt.Key_Home: "start", Qt.Key_End: "end"}
+        keys = {Qt.Key_Space: None, Qt.Key_J: -1, Qt.Key_K: 0, Qt.Key_L: 1, Qt.Key_Home: "start", Qt.Key_End: "end",
+                Qt.Key_PageUp: "prev", Qt.Key_PageDown: "next"}
         if obj is self.table and ev.type() == QEvent.KeyPress and ev.key() in keys \
                 and not ev.modifiers() and self.table.state() != QAbstractItemView.EditingState:
             row = self.table.currentRow()
@@ -553,6 +555,9 @@ class MainWindow(QMainWindow):
                 if self.preview.result is not self.rows[row]:
                     self.on_row_selected(row, 0, -1, -1)
                 d = keys[ev.key()]
+                if d in ("prev", "next"):
+                    self.goto_clip(-1 if d == "prev" else 1)
+                    return True
                 if d is None:
                     self.preview.toggle()
                 elif d == "start":
@@ -1034,6 +1039,22 @@ class MainWindow(QMainWindow):
                 self._fit_timer.start()
         else:
             self._fit_rounds = 0
+
+    def goto_clip(self, step: int):
+        """Clip anterior / siguiente de la lista (solo las filas visibles con el filtro actual)."""
+        vis = [i for i in range(len(self.rows)) if not self.table.isRowHidden(i)]
+        if not vis:
+            return
+        cur = self.table.currentRow()
+        if cur < 0:
+            i = vis[0] if step > 0 else vis[-1]
+        else:
+            nxt = [i for i in vis if (i > cur if step > 0 else i < cur)]
+            if not nxt:
+                return
+            i = nxt[0] if step > 0 else nxt[-1]
+        self.table.setCurrentCell(i, C_NAME)
+        self.table.scrollToItem(self.table.item(i, C_NAME))
 
     def reveal_row(self, r):
         from .reveal import reveal

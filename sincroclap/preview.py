@@ -60,6 +60,7 @@ class Preview(QFrame):
     slate_edited = Signal(object, str, str, str)     # resultado, escena, plano, toma
     rating_set = Signal(object, object)               # resultado, "buena" | "revisar" | "no" | None
     clap_changed = Signal(object)                     # fila cuya claqueta se marcó o borró a mano
+    navigate = Signal(int)                            # -1 clip anterior / +1 clip siguiente de la lista
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -147,10 +148,10 @@ class Preview(QFrame):
         self.b_next = QPushButton("1 fr ▶︎"); self.b_next.setToolTip("Avanzar un cuadro (tecla →)")
         self.b_back5 = QPushButton("−5 s"); self.b_back5.setToolTip("Retroceder 5 segundos")
         self.b_fwd5 = QPushButton("+5 s"); self.b_fwd5.setToolTip("Avanzar 5 segundos")
-        self.b_start = QPushButton("⏮"); self.b_start.setToolTip("Ir al principio del clip (Inicio o ↑)")
-        self.b_end = QPushButton("⏭"); self.b_end.setToolTip("Ir al final del clip (Fin o ↓)")
-        self.b_start.clicked.connect(self.go_start)
-        self.b_end.clicked.connect(self.go_end)
+        self.b_start = QPushButton("⏮"); self.b_start.setToolTip("Clip anterior de la lista (RePág)")
+        self.b_end = QPushButton("⏭"); self.b_end.setToolTip("Clip siguiente de la lista (AvPág)")
+        self.b_start.clicked.connect(lambda: self.navigate.emit(-1))
+        self.b_end.clicked.connect(lambda: self.navigate.emit(1))
         self.b_back5.clicked.connect(lambda: self.jump(-5.0))
         self.b_fwd5.clicked.connect(lambda: self.jump(5.0))
         self.time = QLabel("00:00:00:00"); self.time.setObjectName("timecode")
@@ -269,6 +270,10 @@ class Preview(QFrame):
         self._rev_t0, self._rev_p0 = 0.0, 0
         QShortcut(QKeySequence(Qt.Key_Up), self, activated=self.go_start, context=Qt.WidgetWithChildrenShortcut)
         QShortcut(QKeySequence(Qt.Key_Home), self, activated=self.go_start, context=Qt.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence(Qt.Key_PageUp), self, activated=lambda: self.navigate.emit(-1),
+                  context=Qt.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence(Qt.Key_PageDown), self, activated=lambda: self.navigate.emit(1),
+                  context=Qt.WidgetWithChildrenShortcut)
         QShortcut(QKeySequence(Qt.Key_End), self, activated=self.go_end, context=Qt.WidgetWithChildrenShortcut)
         QShortcut(QKeySequence(Qt.Key_Down), self, activated=self.go_end, context=Qt.WidgetWithChildrenShortcut)
         QShortcut(QKeySequence(Qt.Key_Left), self, activated=lambda: self.step(-1), context=Qt.WidgetWithChildrenShortcut)
@@ -278,7 +283,7 @@ class Preview(QFrame):
     # ------------------------------------------------------------------ carga
     def _enable(self, on: bool):
         for w in (self.source, self.slider, self.b_prev, self.b_play, self.b_next, self.b_back5, self.b_fwd5,
-                  self.b_start, self.b_end, self.e_scene, self.e_shot,
+ self.e_scene, self.e_shot,
                   self.e_take, self.b_apply, self.b_mark, self.b_open, *self.r_btns.values()):
             w.setEnabled(on)
         self._update_clap_ui()
