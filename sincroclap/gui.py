@@ -278,38 +278,31 @@ class MainWindow(QMainWindow):
         head.addLayout(texts, 1)
         lay.addLayout(head)
 
-        # Arriba: carpetas de video y audio (izquierda) y opciones de la línea de tiempo (derecha)
-        top = QHBoxLayout(); top.setSpacing(14)
-        zones = QHBoxLayout(); zones.setSpacing(10)
+        # Carpetas (Archivo → Importar…) y ajustes del proyecto (menú Ajustes del proyecto): se editan en
+        # ventanas aparte. Acá quedan los valores y un resumen de una línea.
         self.vzone = DropZone("🎬  Carpeta de VIDEO", "Arrastrá acá la carpeta con los clips de cámara")
         self.azone = DropZone("🎙  Carpeta de AUDIO", "Arrastrá acá la carpeta con los audios del grabador")
-        zones.addWidget(self.vzone, 1); zones.addWidget(self.azone, 1)
-        top.addLayout(zones, 1)
-
-        cfg = QGridLayout(); cfg.setHorizontalSpacing(10); cfg.setVerticalSpacing(8)
-        cfg.addWidget(QLabel("Sincronización"), 0, 0)
         self.mode = QComboBox()
         for key, label in MODES:
             self.mode.addItem(label, key)
-        self.mode.setMinimumWidth(120)
-        cfg.addWidget(self.mode, 0, 1, 1, 3)
-
-        cfg.addWidget(QLabel("Línea de tiempo"), 1, 0)
         self.name = QLineEdit(); self.name.setPlaceholderText("Nombre (por defecto: Sincro + carpeta de video)")
-        cfg.addWidget(self.name, 1, 1)
-        cfg.addWidget(QLabel("Buscar claqueta en"), 1, 2)
         self.secs = QDoubleSpinBox(); self.secs.setRange(5, 300); self.secs.setValue(45); self.secs.setSuffix(" s")
         self.secs.setToolTip("Segundos al inicio (y al final, para claqueta de cola) donde buscar el golpe")
-        cfg.addWidget(self.secs, 1, 3)
-
-        cfg.addWidget(QLabel("Guardar en"), 2, 0)
         self.out = QLineEdit(); self.out.setPlaceholderText("Por defecto: carpeta nueva junto a la de video")
-        cfg.addWidget(self.out, 2, 1, 1, 2)
-        ob = QPushButton("Elegir…"); ob.clicked.connect(self.choose_out)
-        cfg.addWidget(ob, 2, 3)
-        cfg.setColumnStretch(1, 1)
-        top.addLayout(cfg, 1)
-        lay.addLayout(top)
+
+        info = QGridLayout(); info.setHorizontalSpacing(10); info.setVerticalSpacing(4)
+        self.info_video, self.info_audio, self.info_cfg = QLabel(), QLabel(), QLabel()
+        for k, (lab, w_) in enumerate((("🎬  Video", self.info_video), ("🎙  Audio", self.info_audio),
+                                         ("⚙  Proyecto", self.info_cfg))):
+            l = QLabel(lab); l.setObjectName("hint")
+            w_.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            w_.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            info.addWidget(l, k, 0); info.addWidget(w_, k, 1)
+        info.setColumnStretch(1, 1)
+        lay.addLayout(info)
+        for sig in (self.vzone.changed, self.azone.changed, self.mode.currentIndexChanged, self.name.textChanged,
+                    self.secs.valueChanged, self.out.textChanged):
+            sig.connect(self._update_info)
 
         # Opciones de exportación y multitrack: se editan en el menú Configuración (ventana aparte)
         self.inc = QCheckBox("Incluir en la línea de tiempo los videos que no se pudieron sincronizar (con marcador)")
@@ -502,6 +495,7 @@ class MainWindow(QMainWindow):
         for cb in (self.inc, self.f_fcp, self.f_ppro, self.mt_group, self.mt_extra):
             cb.toggled.connect(self._mark_project)
         self._ready()
+        self._update_info()
         last = self.settings.value("proyecto", "", str)
         if last and Path(last).is_file():
             QTimer.singleShot(0, lambda: self.open_project(last, ask=False))
@@ -552,24 +546,26 @@ class MainWindow(QMainWindow):
         self.recent_menu = m.addMenu("Abrir reciente")
         self.recent_menu.aboutToShow.connect(self._fill_recent)
         m.addSeparator()
+        act("Importar…", self.open_import, "Ctrl+I", "Elegir la carpeta de video y la de audio")
+        m.addSeparator()
         act("Guardar proyecto", self.save_project, QKeySequence.Save)
         act("Guardar proyecto como…", self.save_project_as, QKeySequence.SaveAs)
         m.addSeparator()
         act("Salir", self.close, QKeySequence.Quit)
 
-        # Configuración: abre directamente la ventana de opciones (en Mac, como menú con un ítem)
-        if sys.platform == "darwin":
-            mc = mb.addMenu("Configuración")
-            a = QAction("Opciones…", self); a.setMenuRole(QAction.NoRole)
-            a.setShortcut(QKeySequence("Ctrl+,"))
-            a.triggered.connect(lambda _=False: self.open_settings())
-            mc.addAction(a)
-        else:
-            a = QAction("Configuración", self)
-            a.setShortcut(QKeySequence("Ctrl+,"))
-            a.triggered.connect(lambda _=False: self.open_settings())
-            mb.addAction(a)
-            self.addAction(a)
+        # Configuración y Ajustes del proyecto: abren directamente su ventana (en Mac, como menú con un ítem)
+        def top_action(text, slot, key):
+            if sys.platform == "darwin":
+                mm = mb.addMenu(text)
+                a = QAction(text + "…", self); a.setMenuRole(QAction.NoRole)
+                a.setShortcut(QKeySequence(key)); a.triggered.connect(lambda _=False: slot())
+                mm.addAction(a)
+            else:
+                a = QAction(text, self); a.setShortcut(QKeySequence(key))
+                a.triggered.connect(lambda _=False: slot())
+                mb.addAction(a); self.addAction(a)
+        top_action("Configuración", self.open_settings, "Ctrl+,")
+        top_action("Ajustes del proyecto", self.open_project_settings, "Ctrl+P")
 
     def open_settings(self):
         dlg = SettingsDialog(self, [("Línea de tiempo", [self.inc]),
@@ -675,8 +671,10 @@ class MainWindow(QMainWindow):
         self.project_path = dlg.path
         self.settings.setValue("video", ""); self.settings.setValue("audio", "")
         self._ready()
+        self._update_info()
         if self._write_project(dlg.path):
-            self.status.setText(f"Proyecto «{dlg.path.stem}» creado. Elegí la carpeta de video y la de audio.")
+            self.status.setText(f"Proyecto «{dlg.path.stem}» creado.")
+            QTimer.singleShot(0, self.open_import)          # seguir directo con las carpetas
 
     def choose_project(self):
         start = str(self.project_path.parent) if self.project_path else self._default_project_dir()
@@ -710,6 +708,7 @@ class MainWindow(QMainWindow):
         self._proj_dirty = False
         self._remember_project(path)
         self._update_title()
+        self._update_info()
         self._ready()
         missing = [k for k, p in (("video", data["video"]), ("audio", data["audio"])) if p and not Path(p).is_dir()]
         if self.vzone.path or self.azone.path:
@@ -900,10 +899,10 @@ class MainWindow(QMainWindow):
 
     def _ready(self, *_):
         if not self.vzone.path:
-            self.status.setText("Elegí la carpeta de video. Para sincronizar, también la de audio; "
+            self.status.setText("Elegí las carpetas en Archivo → Importar… Para sincronizar hacen falta video y audio; "
                                 "para solo ordenar, alcanza con la de video.")
         elif not self.azone.path:
-            self.status.setText("Listo para ordenar. Para sincronizar, elegí también la carpeta de audio.")
+            self.status.setText("Listo para ordenar. Para sincronizar, agregá la carpeta de audio en Archivo → Importar…")
         else:
             self.status.setText("Listo.")
 
@@ -922,6 +921,40 @@ class MainWindow(QMainWindow):
             "Cada video queda vinculado con sus audios. Si Resolve estaba abierto, reinicialo "
             "para que aparezca el script.\n\n"
             f"Se instaló en:\n{p}")
+
+    def _update_info(self, *_):
+        none = "<span style='color:#6b6a66'>sin elegir — Archivo → Importar…</span>"
+        self.info_video.setText(self.vzone.path or none)
+        self.info_audio.setText(self.azone.path or (none if self.mode.currentData() != "order"
+                                                    else "<span style='color:#6b6a66'>no hace falta para ordenar</span>"))
+        parts = [self.mode.currentText(),
+                 "línea de tiempo: " + (self.name.text().strip() or "Sincro + carpeta de video"),
+                 f"claqueta en {self.secs.value():g} s",
+                 "guardar en: " + (self.out.text().strip() or "carpeta nueva junto a la de video")]
+        self.info_cfg.setText("  ·  ".join(parts))
+        self.info_video.setToolTip(self.vzone.path); self.info_audio.setToolTip(self.azone.path)
+
+    def open_import(self):
+        dlg = ImportDialog(self, self.vzone.path, self.azone.path)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        v, a = dlg.vzone.path, dlg.azone.path
+        if v == self.vzone.path and a == self.azone.path:
+            return
+        for z, p in ((self.vzone, v), (self.azone, a)):
+            z.blockSignals(True); z.set_path(p); z.blockSignals(False)
+        self.settings.setValue("video", v); self.settings.setValue("audio", a)
+        self._update_info(); self._mark_project(); self._ready()
+        if v or a:
+            self.load_list()
+        else:
+            self._fill_rows([])
+
+    def open_project_settings(self):
+        dlg = ProjectSettingsDialog(self)
+        if dlg.exec() == QDialog.Accepted:
+            dlg.apply()
+            self.status.setText("Ajustes del proyecto guardados.")
 
     def choose_out(self):
         d = QFileDialog.getExistingDirectory(self, "Carpeta de salida", self.out.text() or self.vzone.path or str(Path.home()))
@@ -1541,6 +1574,86 @@ class MainWindow(QMainWindow):
         self._status_done(self.job)
         if not self.job.files:
             QMessageBox.information(self, "Exportar", "No hay clips con esa valoración: no se generó ninguna línea de tiempo.")
+
+
+class ImportDialog(QDialog):
+    """Archivo → Importar…: carpeta de video y carpeta de audio (también se pueden arrastrar)."""
+
+    def __init__(self, parent, video: str, audio: str):
+        super().__init__(parent)
+        self.setWindowTitle("Importar")
+        self.setMinimumWidth(760)
+        lay = QVBoxLayout(self); lay.setSpacing(12)
+        row = QHBoxLayout(); row.setSpacing(12)
+        self.vzone = DropZone("🎬  Carpeta de VIDEO", "Elegí o arrastrá acá la carpeta con los clips de cámara")
+        self.azone = DropZone("🎙  Carpeta de AUDIO", "Elegí o arrastrá acá la carpeta con los audios del grabador")
+        self.vzone.set_path(video); self.azone.set_path(audio)
+        for z in (self.vzone, self.azone):
+            z.setMinimumHeight(130)
+            row.addWidget(z, 1)
+        lay.addLayout(row)
+        clr = QHBoxLayout()
+        b = QPushButton("Quitar audio"); b.setToolTip("Para solo ordenar, alcanza con la carpeta de video")
+        b.clicked.connect(lambda: self.azone.set_path(""))
+        clr.addStretch(1); clr.addWidget(b)
+        lay.addLayout(clr)
+        note = QLabel("Para sincronizar hacen falta las dos carpetas; para solo ordenar, alcanza con la de video.")
+        note.setObjectName("hint"); note.setWordWrap(True)
+        lay.addWidget(note)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Importar")
+        bb.button(QDialogButtonBox.Cancel).setText("Cancelar")
+        bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+
+class ProjectSettingsDialog(QDialog):
+    """Ajustes del proyecto: modo de sincronización, nombre de la línea de tiempo, claqueta y carpeta de salida."""
+
+    def __init__(self, win: "MainWindow"):
+        super().__init__(win)
+        self.win = win
+        self.setWindowTitle("Ajustes del proyecto")
+        self.setMinimumWidth(720)
+        lay = QVBoxLayout(self)
+        g = QGridLayout(); g.setHorizontalSpacing(10); g.setVerticalSpacing(10)
+        g.addWidget(QLabel("Sincronización"), 0, 0)
+        self.mode = QComboBox()
+        for i in range(win.mode.count()):
+            self.mode.addItem(win.mode.itemText(i), win.mode.itemData(i))
+        self.mode.setCurrentIndex(win.mode.currentIndex())
+        g.addWidget(self.mode, 0, 1, 1, 3)
+        g.addWidget(QLabel("Línea de tiempo"), 1, 0)
+        self.name = QLineEdit(win.name.text()); self.name.setPlaceholderText(win.name.placeholderText())
+        g.addWidget(self.name, 1, 1)
+        g.addWidget(QLabel("Buscar claqueta en"), 1, 2)
+        self.secs = QDoubleSpinBox(); self.secs.setRange(5, 300); self.secs.setSuffix(" s")
+        self.secs.setValue(win.secs.value()); self.secs.setToolTip(win.secs.toolTip())
+        g.addWidget(self.secs, 1, 3)
+        g.addWidget(QLabel("Guardar en"), 2, 0)
+        self.out = QLineEdit(win.out.text()); self.out.setPlaceholderText(win.out.placeholderText())
+        g.addWidget(self.out, 2, 1, 1, 2)
+        ob = QPushButton("Elegir…"); ob.clicked.connect(self._choose)
+        g.addWidget(ob, 2, 3)
+        g.setColumnStretch(1, 1)
+        lay.addLayout(g)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Aceptar")
+        bb.button(QDialogButtonBox.Cancel).setText("Cancelar")
+        bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def _choose(self):
+        d = QFileDialog.getExistingDirectory(self, "Carpeta de salida",
+                                             self.out.text() or self.win.vzone.path or str(Path.home()))
+        if d:
+            self.out.setText(d)
+
+    def apply(self):
+        self.win.mode.setCurrentIndex(self.mode.currentIndex())
+        self.win.name.setText(self.name.text())
+        self.win.secs.setValue(self.secs.value())
+        self.win.out.setText(self.out.text())
 
 
 class SettingsDialog(QDialog):
