@@ -74,6 +74,8 @@ QProgressBar::chunk { background: #f2b544; border-radius: 5px; }
 QTableWidget { background: #1d1e21; color: #e9e7e2; gridline-color: #2c2d31; border: 1px solid #2c2d31; border-radius: 8px; font-size: 12px; }
 QHeaderView::section { background: #222326; color: #9c9a94; border: none; border-bottom: 1px solid #2c2d31; padding: 6px; font-size: 11px; font-weight: 600; }
 QTableWidget::item:selected { background: #2f3035; }
+QPushButton#openSmall { padding: 0; min-width: 26px; max-width: 26px; min-height: 22px; max-height: 22px;
+                       font-size: 13px; border-radius: 4px; }
 QPushButton#playBig { min-width: 64px; min-height: 34px; max-height: 40px; font-size: 20px; padding: 0 8px; }
 QPushButton#transport { min-width: 58px; min-height: 34px; max-height: 40px; font-size: 14px; padding: 0 8px; }
 QSplitter::handle { background: #2a2b2f; }
@@ -92,9 +94,9 @@ QMenu::separator { height: 1px; background: #3a3b3f; margin: 4px 8px; }
 
 STATUS_COLOR = {"ok": "#6fd39f", "revisar": "#f0c065", "fallo": "#f2a49d"}
 
-COLS = ["☐", "Tipo", "Archivo", "Prefijo", "Valoración", "Escena", "Plano", "Toma", "Mic / pista", "Fuente", "Estado",
+COLS = ["☐", "Tipo", "Archivo", "Abrir", "Prefijo", "Valoración", "Escena", "Plano", "Toma", "Mic / pista", "Fuente", "Estado",
         "Audio sincronizado", "Método", "Desfase", "Confianza", "Duración"]
-(C_CHK, C_TYPE, C_NAME, C_PRE, C_RATE, C_SC, C_SH, C_TK, C_MIC, C_SRC, C_STATE, C_AUDIO, C_METHOD, C_OFF, C_CONF,
+(C_CHK, C_TYPE, C_NAME, C_OPEN, C_PRE, C_RATE, C_SC, C_SH, C_TK, C_MIC, C_SRC, C_STATE, C_AUDIO, C_METHOD, C_OFF, C_CONF,
  C_DUR) = range(len(COLS))
 SLATE_COLS = {C_SC: "scene", C_SH: "shot", C_TK: "take"}
 
@@ -419,8 +421,8 @@ class MainWindow(QMainWindow):
         split.addWidget(self.table)
         split.addWidget(self.preview)              # el monitor nunca se recorta: tiene su tamaño mínimo
         split.setChildrenCollapsible(False)
-        split.setStretchFactor(0, 3)
-        split.setStretchFactor(1, 2)
+        split.setStretchFactor(0, 1)
+        split.setStretchFactor(1, 0)          # al agrandar o achicar la ventana, el monitor no cambia de ancho
         split.setSizes([800, 500])
         self.hsplit = split
         lay.addWidget(split, 1)
@@ -445,7 +447,7 @@ class MainWindow(QMainWindow):
         outer.addWidget(self.vsplit, 1)
         # El monitor se ajusta al ancho real de la imagen: si el video ya no puede crecer (lo limita el alto),
         # el espacio sobrante a los costados pasa a la lista.
-        self._fit_timer = QTimer(self); self._fit_timer.setSingleShot(True); self._fit_timer.setInterval(80)
+        self._fit_timer = QTimer(self); self._fit_timer.setSingleShot(True); self._fit_timer.setInterval(250)
         self._fit_timer.timeout.connect(self._fit_preview)
         self.vsplit.splitterMoved.connect(lambda *_: self._fit_timer.start())
         self.preview.video.aspect_changed.connect(lambda *_: self._fit_timer.start())
@@ -938,6 +940,9 @@ class MainWindow(QMainWindow):
             self._fit_timer.start()
 
     def _fit_preview(self):
+        if QApplication.mouseButtons() != Qt.NoButton:   # todavía arrastrando el borde o un divisor
+            self._fit_timer.start()
+            return
         ideal = self.preview.ideal_width()
         if not ideal:
             return
@@ -951,6 +956,16 @@ class MainWindow(QMainWindow):
         want = max(want, self.preview.minimumSizeHint().width())
         if abs(sizes[1] - want) > 4:
             self.hsplit.setSizes([total - want, want])
+            self._fit_rounds = getattr(self, "_fit_rounds", 0) + 1
+            if self._fit_rounds < 4:                 # revisar una vez más cuando el monitor termine de acomodarse
+                self._fit_timer.start()
+        else:
+            self._fit_rounds = 0
+
+    def reveal_row(self, r):
+        from .reveal import reveal
+        if not reveal(row_path(r)):
+            QMessageBox.information(self, "Abrir", f"No se pudo abrir la carpeta de:\n{row_path(r)}")
 
     def _update_info(self, *_):
         none = "<span style='color:#6b6a66'>sin elegir — Archivo → Importar…</span>"
@@ -1206,6 +1221,13 @@ class MainWindow(QMainWindow):
                                          color=STATUS_COLOR["revisar"] if pend else None,
                                          tip=("Nombre nuevo pendiente: se aplica con «Guardar cambios».\nActual: " + info.name)
                                          if pend else "Doble clic para cambiar el nombre", bold=bool(pend)))
+        ob = QPushButton("📂"); ob.setObjectName("openSmall")
+        ob.setToolTip("Abrir la carpeta que contiene el archivo, con el archivo seleccionado")
+        ob.setCursor(Qt.PointingHandCursor)
+        ob.clicked.connect(lambda _=False, r=r: self.reveal_row(r))
+        cellw = QWidget(); cl = QHBoxLayout(cellw); cl.setContentsMargins(0, 0, 0, 0); cl.addStretch(1); cl.addWidget(ob)
+        cl.addStretch(1)
+        t.setCellWidget(i, C_OPEN, cellw)
         pre = getattr(r, "prefix", None)
         t.setItem(i, C_PRE, self._cell(pre or "", editable=True,
                                        color=STATUS_COLOR["revisar"] if (pre or None) != getattr(r, "prefix_disk", None)

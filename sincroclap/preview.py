@@ -204,6 +204,12 @@ class Preview(QFrame):
         self.clap_info = QLabel(""); self.clap_info.setObjectName("hint")
         self.clap_info.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         clr.addWidget(self.clap_info, 1)
+        # Abrir: la carpeta del archivo que se está viendo, con el archivo seleccionado (encima de «Guardar»)
+        self.b_open = QPushButton("Abrir")
+        self.b_open.setToolTip("Abrir la carpeta que contiene el archivo que se está viendo, con el archivo seleccionado")
+        self.b_open.clicked.connect(self.reveal_current)
+        self.b_open.setFixedWidth(84)
+        clr.addWidget(self.b_open)
         lay.addLayout(clr)
 
 
@@ -218,6 +224,7 @@ class Preview(QFrame):
             form.addWidget(QLabel(lab)); form.addWidget(e, 1)
         self.b_apply = QPushButton("Guardar"); self.b_apply.setToolTip("Guardar escena / plano / toma (Enter)")
         self.b_apply.clicked.connect(self.apply_slate)
+        self.b_apply.setFixedWidth(84)                 # mismo ancho que «Abrir», que está justo arriba
         form.addWidget(self.b_apply)
         lay.addLayout(form)
         self.slate_src = QLabel(""); self.slate_src.setObjectName("hint"); self.slate_src.setWordWrap(False)
@@ -265,7 +272,7 @@ class Preview(QFrame):
     # ------------------------------------------------------------------ carga
     def _enable(self, on: bool):
         for w in (self.source, self.slider, self.b_prev, self.b_play, self.b_next, self.b_back5, self.b_fwd5, self.e_scene, self.e_shot,
-                  self.e_take, self.b_apply, self.b_mark, *self.r_btns.values()):
+                  self.e_take, self.b_apply, self.b_mark, self.b_open, *self.r_btns.values()):
             w.setEnabled(on)
         self._update_clap_ui()
 
@@ -611,7 +618,7 @@ class Preview(QFrame):
         self.vol.setVisible(not tiny)                 # en muy chico queda solo el botón de silencio
         for b in (self.b_mute, self.b_full):
             b.setFixedWidth(34 if narrow else 40)
-            b.setStyleSheet("padding: 0;")
+            b.setStyleSheet(f"padding: 0; min-height:{bh}px; max-height:{bh}px; font-size:{fs}px;")
         for _ in range(3):                             # que los botones recalculen su tamaño ya
             QApplication.sendPostedEvents()
         self._equal_sides()
@@ -627,6 +634,24 @@ class Preview(QFrame):
             return 0
         m = self.layout().contentsMargins()
         return iw + m.left() + m.right()
+
+    def reveal_current(self):
+        """Abre en el explorador la carpeta del archivo que se está viendo (video o audio elegido en «Fuente»)."""
+        from .reveal import reveal
+        r = self.result
+        if r is None:
+            return
+        path = None
+        kind, data = getattr(self, "_cur", (None, None))
+        if kind in ("audio", "file") and data is not None:
+            path = data.path
+        elif kind == "extra" and data is not None:
+            path = data[0].path
+        elif hasattr(r, "video"):
+            path = r.video.path
+        else:
+            path = r.info.path
+        reveal(path)
 
     def jump(self, secs: float):
         """−5 s / +5 s: salto sin cambiar si reproduce o está en pausa."""

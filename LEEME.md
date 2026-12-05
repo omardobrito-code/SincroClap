@@ -1,4 +1,4 @@
-# SincroClap 0.12.6
+# SincroClap 0.12.7
 
 Sincronización masiva de audio y video para DaVinci Resolve, Premiere Pro y Final Cut Pro (Windows y macOS).
 
@@ -46,6 +46,7 @@ Al abrir la app se reabre el último proyecto. El título de la ventana muestra 
 - **Cambiar el nombre:** doble clic en la columna *Archivo*. El nombre nuevo queda en amarillo hasta que tocás **Guardar cambios**.
 - **Teclado en la lista:** **barra espaciadora** reproduce / pausa el archivo seleccionado (no hace falta tocar el reproductor). **Enter** abre la celda vacía para escribir un nombre o dato nuevo; **F2** o doble clic la abre conservando el texto; **Esc** cancela sin cambiar nada.
 - **Prefijo:** sirve para agrupar por proyecto, fecha, locación, escena, capítulo, etc. Tildá los archivos en la primera columna (el ☐ del encabezado tilda o destilda todos), escribí el prefijo arriba de la lista y tocá **Poner prefijo**. Si no hay nada tildado, se aplica a las filas seleccionadas. Para uno solo, doble clic en la columna *Prefijo*. Admite hasta 10 caracteres: letras, números, punto, guion medio y guion bajo. Queda así: `CAP01_E03_P02_T01.mov`. Si el prefijo termina en punto o guion (`2026-12.`), no se agrega otro separador. **Quitar prefijo** lo saca. El prefijo se mantiene aunque después renombres la toma a mano o por la claqueta, y los audios de una toma sincronizada sin prefijo propio llevan el de su video.
+- **Abrir:** la columna *Abrir* tiene un botón 📂 en cada archivo: abre su carpeta en el Explorador / Finder con el archivo seleccionado. En el monitor, el botón **Abrir** (encima de Guardar) hace lo mismo con el archivo que se está viendo.
 - **Valorar:** ✓ Buena, ? Revisar o ✕ No.
 - **Escena / Plano / Toma:** doble clic para escribirlos.
 - **Previsualizar:** clic en la fila para verla o escucharla en el reproductor.
