@@ -38,12 +38,15 @@ class _ClapFinder(QThread):
         # La búsqueda corre en un proceso aparte con prioridad baja: así no traba la reproducción
         from . import background
         t = None
-        v = self.row.video
-        self.fut = background.submit(background.clap_time, str(v.path), float(v.duration), bool(v.has_audio),
-                                     self.seconds)
+        if hasattr(self.row, "video"):          # video: imagen, claqueta de cola o audio de cámara
+            v = self.row.video
+            fn, args = background.clap_time, (str(v.path), float(v.duration), bool(v.has_audio), self.seconds)
+        else:                                   # audio suelto: el golpe en la forma de onda
+            a = self.row.info
+            fn, args = background.audio_clap_time, (str(a.path), float(a.duration), self.seconds)
+        self.fut = background.submit(fn, *args)
         try:
-            t = self.fut.result() if self.fut is not None else \
-                background.clap_time(str(v.path), float(v.duration), bool(v.has_audio), self.seconds)
+            t = self.fut.result() if self.fut is not None else fn(*args)
         except Exception as e:
             from concurrent.futures import CancelledError
             if isinstance(e, CancelledError):
@@ -260,7 +263,9 @@ class Preview(QFrame):
 
     def _find_clap(self, r):
         """Si la claqueta todavía no se conoce, buscarla en segundo plano y habilitar el botón al encontrarla."""
-        if r.clap_video_time is not None or getattr(r, "_clap_searched", False):
+        known = r.clap_video_time if hasattr(r, "video") else \
+            (getattr(r, "clap_mark", None) if getattr(r, "clap_mark", None) is not None else getattr(r, "clap_detected", None))
+        if known is not None or getattr(r, "_clap_searched", False):
             self._update_clap_ui()
             return
         r._clap_searching = True
@@ -280,8 +285,12 @@ class Preview(QFrame):
     def _clap_found(self, r, t):
         r._clap_searched = True
         r._clap_searching = False
-        if t is not None and r.clap_video_time is None and getattr(r, "clap_mark", None) is None:
-            r.clap_video_time = t
+        if t is not None and getattr(r, "clap_mark", None) is None:
+            if hasattr(r, "video"):
+                if r.clap_video_time is None:
+                    r.clap_video_time = t
+            else:
+                r.clap_detected = t
         if self.result is r:
             self._update_clap_ui()
             self._show_clap_marker()
@@ -292,7 +301,8 @@ class Preview(QFrame):
         if r is None:
             return None
         if not hasattr(r, "video"):
-            return getattr(r, "clap_mark", None)
+            m = getattr(r, "clap_mark", None)
+            return m if m is not None else getattr(r, "clap_detected", None)
         return r.clap_video_time
 
     def _update_clap_ui(self):
@@ -345,9 +355,11 @@ class Preview(QFrame):
         if r is None:
             return
         r.clap_mark = None
+        r._clap_searched = True                # no volver a poner la detección automática que estaba mal
         if hasattr(r, "video"):
             r.clap_video_time = None
-            r._clap_searched = True            # no volver a poner la detección automática que estaba mal
+        else:
+            r.clap_detected = None
         self._update_clap_ui()
         self._show_clap_marker()
         self.clap_changed.emit(r)
@@ -372,6 +384,7 @@ class Preview(QFrame):
         self.show_rating(row.rating)
         self._set_source(("file", info), 0)
         self._enable(True)
+        self._find_clap(row)
 
     def load(self, r):
         self._stop_reverse()

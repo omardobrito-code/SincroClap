@@ -1,4 +1,4 @@
-# SincroClap 0.12.3
+# SincroClap 0.12.4
 
 Sincronización masiva de audio y video para DaVinci Resolve, Premiere Pro y Final Cut Pro (Windows y macOS).
 
@@ -124,6 +124,7 @@ A la derecha de la tabla hay un reproductor. Hacé clic en una fila y el video s
 
 - **Claqueta:**
   - **⏮ Ir** (tecla **C**) salta a 2 segundos antes del golpe, con la pizarra a la vista, para leerla y escuchar cómo se canta. Funciona aunque no hayas sincronizado: al abrir el video, la claqueta se busca sola.
+  - En los **audios sueltos** el golpe también se busca solo, en la forma de onda (al principio y, si no aparece, al final del archivo).
   - **◆ Marcar claqueta** (tecla **X**) marca el golpe en el cuadro actual. Sirve para las tomas donde no se detecta o se detecta mal. También funciona en un audio suelto, sobre su forma de onda.
   - **✕ Borrar claqueta** quita la marca.
   - Al lado se ve si la claqueta está detectada, marcada a mano o sin marcar.

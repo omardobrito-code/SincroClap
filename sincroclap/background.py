@@ -122,6 +122,28 @@ def clap_time(path: str, duration: float, has_audio: bool, seconds: float = 45.0
     return None
 
 
+def audio_clap_time(path: str, duration: float, seconds: float = 45.0) -> Optional[float]:
+    """Segundo del golpe de claqueta en un archivo de audio (al principio; si no aparece, al final)."""
+    from . import clapper
+    from .media import load_audio
+    p = Path(path)
+    sr = clapper.AUDIO_SR
+    try:
+        c = clapper.detect_clap_in_signal(load_audio(p, sr=sr, max_seconds=seconds), sr)
+        if c is not None and c.confidence >= 0.3:
+            return c.time
+        if duration > seconds * 1.5:                     # claqueta de cola
+            start = max(0.0, duration - seconds)
+            ct = clapper.detect_clap_in_signal(load_audio(p, sr=sr, start=start, max_seconds=seconds), sr)
+            if ct is not None and ct.confidence >= 0.3 and (c is None or ct.confidence > c.confidence):
+                return start + ct.time
+        if c is not None and c.confidence >= 0.15:
+            return c.time
+    except Exception:
+        pass
+    return None
+
+
 def peaks(path: str, columns: int = 4000) -> np.ndarray:
     """Envolvente (mín/máx) de la forma de onda, normalizada: matriz (2, n)."""
     from .media import load_audio
