@@ -36,6 +36,13 @@ class MediaInfo:
     error: Optional[str] = None
     tags: dict = field(default_factory=dict)
     mic: Optional[str] = None                 # micrófono / pista asignado a mano (Boom 1, Corbatero 2…)
+    gamma: Optional[str] = None               # curva de gamma (S-Log3, Rec.709…): detectada o puesta a mano
+    colorspace: Optional[str] = None          # espacio de color (S-Gamut3.Cine, Rec.709…)
+    color_src: Optional[str] = None           # "metadatos" | "manual"
+    _gamma_meta: Optional[str] = None         # lo que dicen los metadatos (para volver de un valor manual)
+    _cs_meta: Optional[str] = None
+    _trc: Optional[int] = None
+    _prim: Optional[int] = None
 
     @property
     def name(self) -> str:
@@ -116,6 +123,11 @@ def probe(path: Path) -> MediaInfo:
                 info.fps = Fraction(vs.average_rate or vs.guessed_rate or vs.base_rate or 25)
                 info.width = vs.codec_context.width
                 info.height = vs.codec_context.height
+                try:
+                    info._trc = int(vs.codec_context.color_trc or 0)
+                    info._prim = int(vs.codec_context.color_primaries or 0)
+                except Exception:
+                    pass
                 tags.update({k: v for k, v in (vs.metadata or {}).items() if k not in tags})
             if as_ is not None:
                 info.has_audio = True
@@ -135,6 +147,16 @@ def probe(path: Path) -> MediaInfo:
     except Exception as e:  # archivo corrupto, codec desconocido, etc.
         info.error = f"No se pudo leer: {e}"
         return info
+
+    if info.has_video:
+        try:
+            from .colorinfo import detect
+            g, cs = detect(info.path, info._trc, info._prim)
+            info._gamma_meta, info._cs_meta = g, cs
+            if g or cs:
+                info.gamma, info.colorspace, info.color_src = g, cs, "metadatos"
+        except Exception:
+            pass
 
     tc = info.tags.get("timecode")
     if tc and info.has_video:

@@ -1,8 +1,23 @@
-# SincroClap 0.13.0
+# SincroClap 0.14.0
 
 Sincronización masiva de audio y video para DaVinci Resolve, Premiere Pro y Final Cut Pro (Windows y macOS).
 
 La app analiza una carpeta de videos y una de audios del grabador, encuentra qué audio corresponde a cada clip y en qué punto exacto coincide, y entrega la **línea de tiempo** lista para importar (FCPXML para Resolve y Final Cut, XML para Premiere), más un **informe** con cada par, el método usado y el nivel de confianza.
+
+## Cambios masivos en la lista
+
+Arriba de la lista hay una barra para cambiar varios archivos a la vez:
+
+- **Valoración:** Buena, Revisar, No o Sin valorar.
+- **Escena / Plano / Toma:** solo se cambian los campos que escribas.
+- **Prefijo:** se escribe en el campo; **✕** lo quita.
+- **Gamma y Espacio de color:** S-Log3, LogC3, Canon Log, V-Log, HLG…, o «Según metadatos» para volver a lo que dice el archivo.
+
+Elegí lo que quieras cambiar, tildá los archivos en la primera columna (o seleccioná filas) y tocá **Aplicar cambios**. Eso aplica lo elegido, renombra lo que tenga un nombre nuevo pendiente y guarda la clasificación.
+
+- **Ordenar:** clic en el título de cualquier columna (Tipo, Archivo, Prefijo, Valoración, Escena, Duración…) ordena la lista, como en el Explorador. Otro clic invierte el orden y los vacíos van siempre al final.
+- **Gamma y espacio de color:** se detectan solos cuando el archivo lo informa (por ejemplo, el XML de las cámaras Sony o las marcas HLG / PQ del video). Lo que pongas a mano se ve en violeta y se guarda con la clasificación y en el proyecto.
+- **En DaVinci Resolve:** el script los carga como metadatos (Gamma Notes / Color Space Notes) y, si el proyecto usa gestión de color de DaVinci, como **Input Color Space** del clip. La valoración va al campo **Tag**: Buena = Good Take, No = Rejected, Revisar y sin valorar = Untagged.
 
 ## Importar y Ajustes del proyecto
 

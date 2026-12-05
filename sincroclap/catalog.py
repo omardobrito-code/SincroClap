@@ -65,7 +65,8 @@ def load(paths: list[Path]) -> dict[Path, dict]:
         e = cache[folder].get(p.name)
         if e:
             out[p] = {"rating": e.get("valoracion"), "slate": _slate_from_dict(e.get("claqueta")), "mic": e.get("mic"),
-                      "prefix": e.get("prefijo"), "clap": e.get("golpe_claqueta")}
+                      "prefix": e.get("prefijo"), "clap": e.get("golpe_claqueta"),
+                      "color": (e.get("gamma"), e.get("espacio_color")) if (e.get("gamma") or e.get("espacio_color")) else None}
     return out
 
 
@@ -83,6 +84,11 @@ def save(rows: list) -> list[Path]:
             entry["prefijo"] = r.prefix
         if getattr(r, "clap_mark", None) is not None:
             entry["golpe_claqueta"] = round(float(r.clap_mark), 4)
+        if hasattr(r, "video") and r.video.color_src == "manual":
+            if r.video.gamma:
+                entry["gamma"] = r.video.gamma
+            if r.video.colorspace:
+                entry["espacio_color"] = r.video.colorspace
         sd = _slate_to_dict(r.slate)
         if sd:
             entry["claqueta"] = sd

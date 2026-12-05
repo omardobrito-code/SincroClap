@@ -95,6 +95,35 @@ if not d then
 end
 
 local colores = { buena = "Green", revisar = "Yellow", no = "Orange" }
+local tags, espacios, diag = 0, 0, true
+
+local function try_set(mpi, key, val)
+  local ok = pcall(function() mpi:SetMetadata(key, val) end)
+  local got
+  pcall(function() got = mpi:GetMetadata(key) end)
+  return ok and got ~= nil and tostring(got) == tostring(val)
+end
+
+-- Distintas versiones de Resolve guardan el Tag con claves distintas: se prueba cada una y se verifica
+local TAG_KEYS = {
+  good = { { "Good Take", "1" }, { "Good Take", "Good Take" }, { "Good Take", "true" }, { "Tag", "Good Take" } },
+  rejected = { { "Rejected", "1" }, { "Good Take", "Rejected" }, { "Tag", "Rejected" }, { "Rejected", "true" } },
+  untagged = { { "Good Take", "" }, { "Rejected", "" }, { "Tag", "Untagged" } },
+}
+local function set_tag(mpi, want)
+  if want == "untagged" then
+    for _, kv in ipairs(TAG_KEYS.untagged) do pcall(function() mpi:SetMetadata(kv[1], kv[2]) end) end
+    return true
+  end
+  local other = (want == "good") and "rejected" or "good"
+  for _, kv in ipairs(TAG_KEYS[other]) do
+    if kv[1] ~= "Tag" then pcall(function() mpi:SetMetadata(kv[1], "") end) end
+  end
+  for _, kv in ipairs(TAG_KEYS[want]) do
+    if try_set(mpi, kv[1], kv[2]) then return true end
+  end
+  return false
+end
 local fps = tonumber(tl:GetSetting("timelineFrameRate")) or 24
 local aplicados, marcas = 0, 0
 for _, kind in ipairs({ "video", "audio" }) do
@@ -109,8 +138,40 @@ for _, kind in ipairs({ "video", "audio" }) do
         if c.shot then md["Shot"] = c.shot end
         if c.take then md["Take"] = c.take end
         if c.note then md["Comments"] = c.note end
-        if c.rating == "buena" then md["Good Take"] = "1" end
         pcall(function() mpi:SetMetadata(md) end)
+        -- Tag de Resolve: Buena = Good Take, No = Rejected, Revisar / sin valorar = Untagged
+        local want = (c.rating == "buena" and "good") or (c.rating == "no" and "rejected") or "untagged"
+        if set_tag(mpi, want) then tags = tags + 1 end
+        -- Gamma y espacio de color: como metadatos y, si el proyecto tiene gestión de color, como Input Color Space
+        if c.gamma or c.space then
+          local txt = table.concat({ c.space or "", c.gamma or "" }, " / ")
+          for _, k in ipairs({ "Gamma Notes", "Color Space Notes" }) do
+            local v = (k == "Gamma Notes") and c.gamma or c.space
+            if v then try_set(mpi, k, v) end
+          end
+          local okin = false
+          for _, name in ipairs(c.inputs or {}) do
+            pcall(function() mpi:SetClipProperty("Input Color Space", name) end)
+            local got
+            pcall(function() got = mpi:GetClipProperty("Input Color Space") end)
+            if got == name then okin = true; break end
+          end
+          if okin then espacios = espacios + 1 end
+        end
+        if diag then
+          diag = false
+          local todo = {}
+          pcall(function() todo = mpi:GetMetadata() or {} end)
+          local partes = {}
+          for k, v in pairs(todo) do
+            local lk = string.lower(k)
+            if lk:find("take") or lk:find("tag") or lk:find("reject") or lk:find("scene") or lk:find("shot")
+               or lk:find("gamma") or lk:find("color") then
+              table.insert(partes, k .. "=" .. tostring(v))
+            end
+          end
+          print("SincroClap: metadatos de " .. fname .. ": " .. table.concat(partes, " | "))
+        end
         local col = colores[c.rating or ""]
         if col then
           pcall(function() it:SetClipColor(col) end)
@@ -136,7 +197,11 @@ for _, kind in ipairs({ "video", "audio" }) do
     end
   end
 end
-print(string.format("SincroClap: clasificación aplicada a %d clips (%d marcadores). Datos: %s", aplicados, marcas, origen))
+print(string.format("SincroClap: clasificación aplicada a %d clips (%d marcadores, %d con Tag, %d con Input Color Space). Datos: %s",
+                    aplicados, marcas, tags, espacios, origen))
+if espacios == 0 then
+  print("SincroClap: el Input Color Space se asigna solo si el proyecto usa gestión de color de DaVinci (DaVinci YRGB Color Managed).")
+end
 '''
 
 
@@ -176,6 +241,8 @@ def _safe(name: str) -> str:
 
 
 def _lua(v) -> str:
+    if isinstance(v, (list, tuple)):
+        return "{ " + ", ".join(_lua(x) for x in v) + " }"
     if isinstance(v, (int, float)):
         return repr(round(float(v), 4))
     return '"' + str(v).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
@@ -206,6 +273,16 @@ def write_classification(results: list, timeline_names: list[str]) -> None:
         elif r.status != "ok":
             notes.append(f"REVISAR sincro ({int(r.confidence * 100)} %)")
         v = dict(base)
+        g, cs = getattr(r.video, "gamma", None), getattr(r.video, "colorspace", None)
+        if g:
+            v["gamma"] = g
+        if cs:
+            v["space"] = cs
+        if g or cs:
+            from .colorinfo import resolve_input_names
+            names = resolve_input_names(cs, g)
+            if names:
+                v["inputs"] = names
         if tag or notes:
             v["label"] = " · ".join(tag + notes) if tag else " · ".join(notes)
             v["color"] = colors.get(r.rating or "", "Blue") if not notes else "Yellow"

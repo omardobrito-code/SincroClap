@@ -27,6 +27,7 @@ from .catalog import AudioRow
 from .engine import SyncResult
 from .media import probe, scan_folder
 from .groups import MIC_PRESETS
+from .colorinfo import GAMMAS, SPACES
 from . import project as projmod
 from .report import METHOD_LABEL, STATUS_LABEL
 
@@ -61,6 +62,9 @@ QPushButton { background: #2c2d31; color: #e9e7e2; border: 1px solid #3a3b3f; bo
 QPushButton:hover { background: #35363b; }
 QPushButton:disabled { color: #6b6a66; }
 QPushButton#primary { background: #f2b544; color: #17181a; border: none; font-size: 15px; font-weight: 700; padding: 10px 28px; }
+QPushButton#apply { background: #f2b544; color: #17181a; border: none; font-weight: 700; padding: 6px 16px; }
+QPushButton#apply:hover { background: #f6c566; }
+QPushButton#apply:disabled { background: #3a3b3f; color: #8a8984; }
 QPushButton#primary:hover { background: #f6c566; }
 QPushButton#primary[running="true"], QPushButton#action[running="true"] { background: #b3261e; color: white; border: none; }
 QPushButton#action { background: #2c2d31; color: #f2b544; border: 1px solid #f2b544; font-size: 15px; font-weight: 700; padding: 9px 22px; }
@@ -94,9 +98,10 @@ QMenu::separator { height: 1px; background: #3a3b3f; margin: 4px 8px; }
 
 STATUS_COLOR = {"ok": "#6fd39f", "revisar": "#f0c065", "fallo": "#f2a49d"}
 
-COLS = ["☐", "Tipo", "Archivo", "Abrir", "Prefijo", "Valoración", "Escena", "Plano", "Toma", "Mic / pista", "Fuente", "Estado",
+COLS = ["☐", "Tipo", "Archivo", "Abrir", "Prefijo", "Valoración", "Escena", "Plano", "Toma", "Gamma",
+        "Espacio de color", "Mic / pista", "Fuente", "Estado",
         "Audio sincronizado", "Método", "Desfase", "Confianza", "Duración"]
-(C_CHK, C_TYPE, C_NAME, C_OPEN, C_PRE, C_RATE, C_SC, C_SH, C_TK, C_MIC, C_SRC, C_STATE, C_AUDIO, C_METHOD, C_OFF, C_CONF,
+(C_CHK, C_TYPE, C_NAME, C_OPEN, C_PRE, C_RATE, C_SC, C_SH, C_TK, C_GAM, C_CS, C_MIC, C_SRC, C_STATE, C_AUDIO, C_METHOD, C_OFF, C_CONF,
  C_DUR) = range(len(COLS))
 SLATE_COLS = {C_SC: "scene", C_SH: "shot", C_TK: "take"}
 
@@ -354,40 +359,62 @@ class MainWindow(QMainWindow):
         lay = QVBoxLayout(botw)
         lay.setContentsMargins(0, 6, 0, 0)
         lay.setSpacing(8)
-        bar = QHBoxLayout(); bar.setSpacing(10)
-        lt = QLabel("Archivos"); lt.setObjectName("dropTitle"); bar.addWidget(lt)
+        # Barra de acciones masivas: lo que se elija acá se aplica a los archivos tildados (o a las filas
+        # seleccionadas) al tocar «Aplicar cambios», que además renombra y guarda la clasificación.
+        bar = QHBoxLayout(); bar.setSpacing(6)
         self.show_kind = QComboBox()
         for key, label in (("all", "Videos y audios"), ("video", "Solo videos"), ("audio", "Solo audios")):
             self.show_kind.addItem(label, key)
         self.show_kind.currentIndexChanged.connect(self._apply_filter)
         bar.addWidget(self.show_kind)
-        self.list_info = QLabel(""); self.list_info.setObjectName("hint")
-        bar.addWidget(self.list_info, 1)
-        bar.addWidget(QLabel("Prefijo"))
+        bar.addSpacing(8)
+        self.list_info = QLabel(""); self.list_info.setObjectName("hint")     # (se muestra abajo, junto al resumen)
+        self.b_rate = QComboBox()
+        for key, label in (("keep", "Valoración…"), ("buena", "✓ Buena"), ("revisar", "? Revisar"),
+                           ("no", "✕ No"), ("none", "— Sin valorar")):
+            self.b_rate.addItem(label, key)
+        self.b_rate.setToolTip("Valoración para los archivos tildados")
+        bar.addWidget(self.b_rate)
+        self.b_sc, self.b_sh, self.b_tk = QLineEdit(), QLineEdit(), QLineEdit()
+        for e, ph in ((self.b_sc, "Escena"), (self.b_sh, "Plano"), (self.b_tk, "Toma")):
+            e.setPlaceholderText(ph); e.setMaxLength(6); e.setFixedWidth(76)
+            e.setToolTip(f"{ph} para los archivos tildados (vacío = no se cambia)")
+            e.returnPressed.connect(self.do_apply)
+            bar.addWidget(e)
+        bar.addSpacing(6)
         self.prefix_edit = QLineEdit()
         self.prefix_edit.setMaxLength(renamer.PREFIX_MAX)
         self.prefix_edit.setValidator(QRegularExpressionValidator(QRegularExpression(r"[A-Za-z0-9._\-]{0,10}")))
-        self.prefix_edit.setPlaceholderText("ej. CAP01")
-        self.prefix_edit.setFixedWidth(120)
-        self.prefix_edit.setToolTip("Hasta 10 caracteres: letras, números, punto, guion medio y guion bajo.\n"
-                                    "Sirve para agrupar por proyecto, fecha, locación, escena, capítulo…\n"
+        self.prefix_edit.setPlaceholderText("Prefijo")
+        self.prefix_edit.setFixedWidth(96)
+        self.prefix_edit.setToolTip("Prefijo para los archivos tildados: hasta 10 caracteres (letras, números, punto,\n"
+                                    "guion medio y guion bajo). Sirve para agrupar por proyecto, fecha, locación, capítulo…\n"
                                     "Se mantiene aunque después se renombre la toma a mano o por la claqueta.")
-        self.prefix_edit.returnPressed.connect(lambda: self.apply_prefix(self.prefix_edit.text()))
+        self.prefix_edit.returnPressed.connect(self.do_apply)
         bar.addWidget(self.prefix_edit)
-        self.prefix_btn = QPushButton("Poner prefijo")
-        self.prefix_btn.setToolTip("Se aplica a los archivos tildados en la primera columna.\n"
-                                   "Si no hay ninguno tildado, a las filas seleccionadas.\n"
-                                   "El nombre nuevo queda en amarillo hasta «Guardar cambios».")
-        self.prefix_btn.clicked.connect(lambda: self.apply_prefix(self.prefix_edit.text()))
-        bar.addWidget(self.prefix_btn)
-        self.unprefix_btn = QPushButton("Quitar prefijo")
-        self.unprefix_btn.setToolTip("Quita el prefijo de los archivos tildados (o de las filas seleccionadas).")
+        self.unprefix_btn = QPushButton("✕"); self.unprefix_btn.setFixedWidth(32)
+        self.unprefix_btn.setStyleSheet("padding: 0; font-size: 14px;")
+        self.unprefix_btn.setToolTip("Quitar el prefijo de los archivos tildados (se aplica con «Aplicar cambios»)")
         self.unprefix_btn.clicked.connect(lambda: self.apply_prefix(""))
         bar.addWidget(self.unprefix_btn)
-        self.save_btn = QPushButton("Guardar cambios"); self.save_btn.setEnabled(False)
-        self.save_btn.setToolTip("Aplica los nombres nuevos escritos en la columna Archivo y guarda la\n"
-                                 "clasificación (valoración, escena / plano / toma) en cada carpeta.")
-        self.save_btn.clicked.connect(self.do_save)
+        bar.addSpacing(6)
+        self.b_gam = QComboBox(); self.b_gam.addItem("Gamma…", "keep"); self.b_gam.addItem("Según metadatos", "auto")
+        for g in GAMMAS:
+            self.b_gam.addItem(g, g)
+        self.b_gam.setToolTip("Curva de gamma para los videos tildados.\n«Según metadatos» vuelve a lo que dice el archivo.")
+        self.b_cs = QComboBox(); self.b_cs.addItem("Espacio de color…", "keep"); self.b_cs.addItem("Según metadatos", "auto")
+        for c in SPACES:
+            self.b_cs.addItem(c, c)
+        self.b_cs.setToolTip("Espacio de color para los videos tildados.\n«Según metadatos» vuelve a lo que dice el archivo.")
+        for cb in (self.b_gam, self.b_cs):
+            cb.setMaxVisibleItems(20)
+            bar.addWidget(cb)
+        bar.addStretch(1)
+        self.save_btn = QPushButton("Aplicar cambios"); self.save_btn.setEnabled(False)
+        self.save_btn.setObjectName("apply")
+        self.save_btn.setToolTip("Aplica a los archivos tildados (o a las filas seleccionadas) lo elegido en esta barra,\n"
+                                 "aplica los nombres nuevos y guarda la clasificación en cada carpeta.")
+        self.save_btn.clicked.connect(self.do_apply)
         bar.addWidget(self.save_btn)
         lay.addLayout(bar)
 
@@ -478,7 +505,9 @@ class MainWindow(QMainWindow):
             self.resolve_btn.setText("Script de Resolve instalado ✓")
         self.open_report.clicked.connect(lambda: self._open(self.job.report if self.job else None))
         self.open_folder.clicked.connect(lambda: self._open(self.job.out_dir if self.job else None))
-        end.addWidget(self.summary, 1); end.addWidget(self.reexport); end.addWidget(self.rename_btn)
+        info_box = QHBoxLayout(); info_box.setSpacing(6)
+        info_box.addWidget(self.summary); info_box.addWidget(self.list_info, 1)
+        end.addLayout(info_box, 1); end.addWidget(self.reexport); end.addWidget(self.rename_btn)
         end.addWidget(self.undo_btn); end.addWidget(self.resolve_btn)
         end.addWidget(self.open_report); end.addWidget(self.open_folder)
         lay.addLayout(end)
@@ -793,6 +822,8 @@ class MainWindow(QMainWindow):
                 r.pending_name = e["pending"]
             if e.get("clap") is not None:
                 set_clap_mark(r, e["clap"])
+            if vid and e.get("color"):
+                r.video.gamma, r.video.colorspace, r.video.color_src = e["color"][0], e["color"][1], "manual"
 
     def closeEvent(self, e):
         if not self._confirm_discard("salir"):
@@ -843,6 +874,9 @@ class MainWindow(QMainWindow):
                 r.prefix = saved[p].get("prefix")
                 if saved[p].get("clap") is not None:
                     set_clap_mark(r, saved[p]["clap"])
+                if is_video(r) and saved[p].get("color"):
+                    g, cs = saved[p]["color"]
+                    r.video.gamma, r.video.colorspace, r.video.color_src = g, cs, "manual"
                 if not is_video(r) and saved[p].get("mic"):
                     r.info.mic = saved[p]["mic"]
             if src is not None:            # lo editado en esta sesión manda
@@ -852,6 +886,9 @@ class MainWindow(QMainWindow):
                     r.prefix = src.prefix
                 if hasattr(src, "clap_mark"):
                     set_clap_mark(r, src.clap_mark)
+                if is_video(r) and src.video.color_src == "manual":
+                    r.video.gamma, r.video.colorspace, r.video.color_src = (src.video.gamma, src.video.colorspace,
+                                                                            "manual")
                 if not is_video(r) and src.info.mic:
                     r.info.mic = src.info.mic
             r.prefix_disk = disk_prefix(r)
@@ -1108,6 +1145,8 @@ class MainWindow(QMainWindow):
                 r.prefix, r.prefix_disk = o.prefix, o.prefix_disk
                 if getattr(o, "clap_mark", None) is not None:
                     set_clap_mark(r, o.clap_mark)
+                if o.video.color_src == "manual":
+                    r.video.gamma, r.video.colorspace, r.video.color_src = o.video.gamma, o.video.colorspace, "manual"
                 if o.slate is not None and (o.slate.source == "manual" or r.slate is None):
                     r.slate = o.slate
         audio_rows = []
@@ -1177,7 +1216,14 @@ class MainWindow(QMainWindow):
                 return (0, st, sk, r.video.name.lower())
             return (1, 0, (True,), r.info.name.lower())
 
-        self.rows = sorted(rows, key=key)
+        if getattr(self, "_sort", None):
+            col, asc = self._sort
+            filled = [r for r in rows if self._sort_value(r, col) is not None]
+            empty = [r for r in rows if self._sort_value(r, col) is None]
+            filled.sort(key=lambda r: self._sort_value(r, col), reverse=not asc)
+            self.rows = filled + sorted(empty, key=key)     # los vacíos siempre al final
+        else:
+            self.rows = sorted(rows, key=key)
         self.table.blockSignals(True)
         self.table.setRowCount(len(self.rows))
         for i, r in enumerate(self.rows):
@@ -1191,9 +1237,9 @@ class MainWindow(QMainWindow):
             self.table.setColumnHidden(c, not sync_cols)
         nv = sum(is_video(r) for r in self.rows)
         npairs = len(self._manual_pairs())
-        self.list_info.setText(f"{nv} videos · {len(self.rows) - nv} audios"
-                               + (f" · {npairs} tomas emparejadas a mano" if npairs else "")
-                               + " — doble clic para editar; Ctrl/Shift + clic para varias filas.")
+        self.list_info.setText((f" · {npairs} tomas emparejadas a mano" if npairs else "")
+                               + "  —  doble clic para editar · Ctrl/Shift + clic para varias filas · "
+                               "clic en un título de columna para ordenar")
         self._update_save()
 
     def _cell(self, text, editable=False, color=None, tip=None, bold=False):
@@ -1239,6 +1285,14 @@ class MainWindow(QMainWindow):
             t.setItem(i, c, self._cell((getattr(sl, k) or "") if sl else "", editable=True,
                                        color=STATUS_COLOR["revisar"] if (sl is not None and sl.review) else None,
                                        tip="Doble clic para corregir"))
+        if vid:
+            how = {"metadatos": "según los metadatos del archivo", "manual": "puesto a mano"}.get(info.color_src or "", "")
+            for c, v in ((C_GAM, info.gamma), (C_CS, info.colorspace)):
+                t.setItem(i, c, self._cell(v or "", color="#c9b8f0" if info.color_src == "manual" else None,
+                                           tip=(f"{v}: {how}" if v else "Sin dato: elegilo en la barra de arriba")))
+        else:
+            for c in (C_GAM, C_CS):
+                t.setItem(i, c, self._cell(""))
         if vid:
             t.setItem(i, C_MIC, self._cell(""))
             t.removeCellWidget(i, C_MIC)
@@ -1318,9 +1372,16 @@ class MainWindow(QMainWindow):
         if force:
             self._unsaved = True
         unsaved = getattr(self, "_unsaved", False) or pend
-        self.save_btn.setEnabled(bool(self.rows) and bool(unsaved))
-        self.save_btn.setText(f"Guardar cambios ({pend} nombres)" if pend else
-                              ("Guardar cambios ●" if unsaved else "Guardar cambios"))
+        n = sum(1 for r in self.rows if getattr(r, "_checked", False))
+        self.save_btn.setEnabled(bool(self.rows))
+        txt = "Aplicar cambios"
+        if n:
+            txt += f" ({n} tildado{'s' if n != 1 else ''})"
+        if pend:
+            txt += f" · {pend} nombre{'s' if pend != 1 else ''}"
+        elif unsaved:
+            txt += " ●"
+        self.save_btn.setText(txt)
 
     def set_rating(self, r, rating, _multi=True):
         if _multi:
@@ -1406,8 +1467,67 @@ class MainWindow(QMainWindow):
             self._update_save()
 
     # ------------------------------------------------------------------ prefijo
+    @staticmethod
+    def _nat(v):
+        return tuple((0, int(t), "") if t.isdigit() else (1, 0, t.lower()) for t in re.split(r"(\d+)", str(v)) if t)
+
+    def _sort_value(self, r, col):
+        """Valor para ordenar por la columna (None = vacío: va al final)."""
+        info = row_info(r)
+        vid = is_video(r)
+        sl = r.slate
+        if col == C_TYPE:
+            return 0 if vid else 1
+        if col == C_NAME:
+            return self._nat(getattr(r, "pending_name", None) or info.name)
+        if col == C_OPEN:
+            return self._nat(str(info.path.parent))
+        if col == C_PRE:
+            return getattr(r, "prefix", None) and self._nat(r.prefix)
+        if col == C_RATE:
+            return {"buena": 0, "revisar": 1, "no": 2}.get(r.rating)
+        if col in SLATE_COLS:
+            v = getattr(sl, SLATE_COLS[col]) if sl else None
+            return self._nat(v) if v else None
+        if col == C_GAM:
+            return info.gamma or None
+        if col == C_CS:
+            return info.colorspace or None
+        if col == C_MIC:
+            return None if vid else (info.mic or None)
+        if col == C_SRC:
+            return sl.source if sl else None
+        if col == C_DUR:
+            return float(info.duration or 0)
+        if not (vid and r.analyzed):
+            return None
+        if col == C_STATE:
+            return {"ok": 0, "revisar": 1, "fallo": 2}.get(r.status, 3)
+        if col == C_AUDIO:
+            return self._nat(r.audio.name) if r.audio else None
+        if col == C_METHOD:
+            return METHOD_LABEL.get(r.method, r.method)
+        if col == C_OFF:
+            return r.offset
+        if col == C_CONF:
+            return r.confidence
+        return None
+
     def _header_clicked(self, col):
-        if col != C_CHK:
+        if col not in (C_CHK, C_OPEN) or col == C_OPEN:
+            # Ordenar por la columna, como el Explorador: un clic ascendente, otro descendente
+            cur = getattr(self, "_sort", None)
+            asc = not (cur and cur[0] == col and cur[1])
+            self._sort = (col, asc)
+            hh = self.table.horizontalHeader()
+            hh.setSortIndicatorShown(True)
+            hh.setSortIndicator(col, Qt.AscendingOrder if asc else Qt.DescendingOrder)
+            cur_row = self.preview.result
+            self._fill_rows(self.rows)
+            if cur_row in self.rows:
+                self.table.blockSignals(True)
+                self.table.setCurrentCell(self.rows.index(cur_row), C_NAME)
+                self.table.blockSignals(False)
             return
         vis = [r for i, r in enumerate(self.rows) if not self.table.isRowHidden(i)]
         on = not (vis and all(getattr(r, "_checked", False) for r in vis))
@@ -1422,8 +1542,7 @@ class MainWindow(QMainWindow):
     def _update_check_header(self):
         n = sum(1 for r in self.rows if getattr(r, "_checked", False))
         self.table.horizontalHeaderItem(C_CHK).setText("☑" if n and n == len(self.rows) else ("◩" if n else "☐"))
-        self.prefix_btn.setText(f"Poner prefijo ({n})" if n else "Poner prefijo")
-        self.unprefix_btn.setText(f"Quitar prefijo ({n})" if n else "Quitar prefijo")
+        self._update_save()
 
     def _prefix_targets(self) -> list:
         """Los tildados (visibles); si no hay, las filas seleccionadas."""
@@ -1521,6 +1640,51 @@ class MainWindow(QMainWindow):
             self.last_rename_log = log
             self.undo_btn.setVisible(True)
         return done, errors, current
+
+    def do_apply(self):
+        """«Aplicar cambios»: lo elegido en la barra va a los tildados (o a las filas seleccionadas); después se
+        aplican los nombres nuevos y se guarda la clasificación."""
+        rate = self.b_rate.currentData()
+        sc, sh, tk = (e.text().strip() for e in (self.b_sc, self.b_sh, self.b_tk))
+        pre = self.prefix_edit.text().strip()
+        gam, cs = self.b_gam.currentData(), self.b_cs.currentData()
+        bulk = rate != "keep" or sc or sh or tk or pre or gam != "keep" or cs != "keep"
+        if bulk:
+            rows = self._prefix_targets()
+            if not rows:
+                QMessageBox.information(self, "Aplicar cambios", "Tildá los archivos en la primera columna "
+                                        "(o seleccioná filas) para aplicarles lo elegido en la barra.")
+                return
+            if pre and not renamer.PREFIX_RE.match(pre):
+                QMessageBox.information(self, "Prefijo inválido", "El prefijo puede tener hasta 10 caracteres: "
+                                        "letras, números, punto, guion medio y guion bajo.")
+                return
+            for r in rows:
+                if rate != "keep":
+                    r.rating = None if rate == "none" else rate
+                vals = {k: v for k, v in (("scene", sc), ("shot", sh), ("take", tk)) if v}
+                if vals:
+                    self._set_slate(r, **vals)
+                if is_video(r) and (gam != "keep" or cs != "keep"):
+                    info = r.video
+                    if gam == "auto":
+                        info.gamma = getattr(info, "_gamma_meta", None)
+                    elif gam != "keep":
+                        info.gamma = gam
+                    if cs == "auto":
+                        info.colorspace = getattr(info, "_cs_meta", None)
+                    elif cs != "keep":
+                        info.colorspace = cs
+                    meta = (info.gamma, info.colorspace) == (getattr(info, "_gamma_meta", None),
+                                                             getattr(info, "_cs_meta", None))
+                    info.color_src = ("metadatos" if (info.gamma or info.colorspace) else None) if meta else "manual"
+            if pre:
+                self.set_prefix(rows, pre)
+            self.b_rate.setCurrentIndex(0); self.b_gam.setCurrentIndex(0); self.b_cs.setCurrentIndex(0)
+            for e in (self.b_sc, self.b_sh, self.b_tk, self.prefix_edit):
+                e.clear()
+            self._fill_rows(self.rows)
+        self.do_save()
 
     def do_save(self):
         items = []

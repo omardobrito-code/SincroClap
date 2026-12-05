@@ -77,6 +77,8 @@ def file_entry(r, folder: Optional[str]) -> tuple[Optional[str], dict]:
         e["nombre_pendiente"] = r.pending_name
     if getattr(r, "clap_mark", None) is not None:
         e["golpe_claqueta"] = round(float(r.clap_mark), 4)
+    if hasattr(r, "video") and r.video.color_src == "manual":
+        e["gamma"], e["espacio_color"] = r.video.gamma, r.video.colorspace
     return key, e
 
 
@@ -132,6 +134,7 @@ def load(path: Path) -> dict:
                 "prefix": e.get("prefijo"),
                 "pending": e.get("nombre_pendiente"),
                 "clap": e.get("golpe_claqueta"),
+                "color": (e.get("gamma"), e.get("espacio_color")) if (e.get("gamma") or e.get("espacio_color")) else None,
             }
     return {
         "video": _resolve(c, "video", base),
