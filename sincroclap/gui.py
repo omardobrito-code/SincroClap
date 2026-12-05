@@ -445,7 +445,7 @@ class MainWindow(QMainWindow):
         outer.addWidget(self.vsplit, 1)
         # El monitor se ajusta al ancho real de la imagen: si el video ya no puede crecer (lo limita el alto),
         # el espacio sobrante a los costados pasa a la lista.
-        self._fit_timer = QTimer(self); self._fit_timer.setSingleShot(True); self._fit_timer.setInterval(120)
+        self._fit_timer = QTimer(self); self._fit_timer.setSingleShot(True); self._fit_timer.setInterval(80)
         self._fit_timer.timeout.connect(self._fit_preview)
         self.vsplit.splitterMoved.connect(lambda *_: self._fit_timer.start())
         self.preview.video.aspect_changed.connect(lambda *_: self._fit_timer.start())
@@ -944,8 +944,12 @@ class MainWindow(QMainWindow):
         sizes = self.hsplit.sizes()
         total = sum(sizes)
         self.preview._adapt(ideal)                  # controles al tamaño de la imagen
+        # El panel mide lo mismo que la imagen (crece o se achica), sin dejar la lista más angosta que 360 px.
+        # El alto del video no depende del ancho del panel, así que el resultado es siempre el mismo.
         want = max(ideal, self.preview.minimumSizeHint().width())
-        if sizes[1] > want + 6 and total - want >= self.table.minimumSizeHint().width():
+        want = min(want, total - max(360, self.table.minimumSizeHint().width()))
+        want = max(want, self.preview.minimumSizeHint().width())
+        if abs(sizes[1] - want) > 4:
             self.hsplit.setSizes([total - want, want])
 
     def _update_info(self, *_):

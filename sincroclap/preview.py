@@ -83,7 +83,7 @@ class Preview(QFrame):
         lay.setSpacing(6)
         self.title = QLabel("Previsualización"); self.title.setObjectName("dropTitle")
         self.info = QLabel("Elegí un video en la tabla para verlo acá."); self.info.setObjectName("hint")
-        self.info.setWordWrap(True)
+        self.info.setWordWrap(False)       # una sola línea: el alto del video no depende del ancho
         for l in (self.title, self.info):
             l.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         lay.addWidget(self.title)
@@ -220,7 +220,7 @@ class Preview(QFrame):
         self.b_apply.clicked.connect(self.apply_slate)
         form.addWidget(self.b_apply)
         lay.addLayout(form)
-        self.slate_src = QLabel(""); self.slate_src.setObjectName("hint"); self.slate_src.setWordWrap(True)
+        self.slate_src = QLabel(""); self.slate_src.setObjectName("hint"); self.slate_src.setWordWrap(False)
         self.slate_src.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
 
         rate = QHBoxLayout(); rate.setSpacing(6)
@@ -431,6 +431,7 @@ class Preview(QFrame):
         else:
             det = " · ".join(f"{k}: {v}" for k, v in sl.detail.items())
             self.slate_src.setText(f"Fuente: {sl.source}" + (" (revisar)" if sl.review else "") + (f" — {det}" if det else ""))
+        self.slate_src.setToolTip(self.slate_src.text())
 
     def _offset_of(self, data) -> float:
         """Segundos del archivo que corresponden a t=0 del video."""
