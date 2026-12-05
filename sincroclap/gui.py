@@ -311,23 +311,13 @@ class MainWindow(QMainWindow):
         top.addLayout(cfg, 1)
         lay.addLayout(top)
 
-        grid = QGridLayout(); grid.setHorizontalSpacing(12); grid.setVerticalSpacing(8)
-
+        # Opciones de exportación y multitrack: se editan en el menú Configuración (ventana aparte)
         self.inc = QCheckBox("Incluir en la línea de tiempo los videos que no se pudieron sincronizar (con marcador)")
         self.inc.setChecked(True)
-        grid.addWidget(self.inc, 3, 1, 1, 3)
-
-        grid.addWidget(QLabel("Exportar para"), 4, 0)
-        fmt_row = QHBoxLayout(); fmt_row.setSpacing(18)
         self.f_fcp = QCheckBox("DaVinci Resolve / Final Cut (.fcpxml)")
         self.f_ppro = QCheckBox("Premiere Pro (.xml)")
         for cb in (self.f_fcp, self.f_ppro):
-            cb.setChecked(True); fmt_row.addWidget(cb)
-        fmt_row.addStretch(1)
-        grid.addLayout(fmt_row, 4, 1, 1, 3)
-
-        grid.addWidget(QLabel("Multitrack"), 5, 0)
-        mt_row = QHBoxLayout(); mt_row.setSpacing(18)
+            cb.setChecked(True)
         self.mt_group = QCheckBox("Agrupar pistas del mismo grabador")
         self.mt_group.setToolTip("Ej.: ZOOM0001_Tr1, _Tr2, _LR se sincronizan juntas y van cada una a su pista")
         self.mt_extra = QCheckBox("Buscar grabadores adicionales (corbateros, etc.)")
@@ -335,12 +325,7 @@ class MainWindow(QMainWindow):
                                  "al mismo tiempo (por ejemplo, corbateros grabados aparte). Activalo solo si hubo más\n"
                                  "de un grabador: los archivos del mismo grabador nunca se suman como adicionales.")
         for cb in (self.mt_group, self.mt_extra):
-            cb.setChecked(True); mt_row.addWidget(cb)
-        mt_row.addStretch(1)
-        grid.addLayout(mt_row, 5, 1, 1, 3)
-
-        grid.setColumnStretch(1, 1)
-        lay.addLayout(grid)
+            cb.setChecked(True)
 
         row = QHBoxLayout(); row.setSpacing(10)
         self.actions = {
@@ -501,6 +486,7 @@ class MainWindow(QMainWindow):
         self.mode.setCurrentIndex(max(0, idx))
         for k, cb in self._checks():
             cb.setChecked(str(self.settings.value(k, "false" if k == "mt_extra2" else "true")).lower() == "true")
+        self.inc.setChecked(str(self.settings.value("incluir_sin_sincro", "true")).lower() == "true")
         self.vzone.changed.connect(self._ready)
         self.azone.changed.connect(self._ready)
         self.loader: LoadWorker | None = None
@@ -570,6 +556,31 @@ class MainWindow(QMainWindow):
         act("Guardar proyecto como…", self.save_project_as, QKeySequence.SaveAs)
         m.addSeparator()
         act("Salir", self.close, QKeySequence.Quit)
+
+        # Configuración: abre directamente la ventana de opciones (en Mac, como menú con un ítem)
+        if sys.platform == "darwin":
+            mc = mb.addMenu("Configuración")
+            a = QAction("Opciones…", self); a.setMenuRole(QAction.NoRole)
+            a.setShortcut(QKeySequence("Ctrl+,"))
+            a.triggered.connect(lambda _=False: self.open_settings())
+            mc.addAction(a)
+        else:
+            a = QAction("Configuración", self)
+            a.setShortcut(QKeySequence("Ctrl+,"))
+            a.triggered.connect(lambda _=False: self.open_settings())
+            mb.addAction(a)
+            self.addAction(a)
+
+    def open_settings(self):
+        dlg = SettingsDialog(self, [("Línea de tiempo", [self.inc]),
+                                    ("Exportar para", [self.f_fcp, self.f_ppro]),
+                                    ("Multitrack", [self.mt_group, self.mt_extra])])
+        if dlg.exec() == QDialog.Accepted:
+            dlg.apply()
+            for k, cb in self._checks():
+                self.settings.setValue(k, cb.isChecked())
+            self.settings.setValue("incluir_sin_sincro", self.inc.isChecked())
+            self.status.setText("Configuración guardada.")
 
     def _fill_recent(self):
         self.recent_menu.clear()
@@ -1530,6 +1541,40 @@ class MainWindow(QMainWindow):
         self._status_done(self.job)
         if not self.job.files:
             QMessageBox.information(self, "Exportar", "No hay clips con esa valoración: no se generó ninguna línea de tiempo.")
+
+
+class SettingsDialog(QDialog):
+    """Ventana de Configuración: casillas de exportación y multitrack (copias de las de la ventana)."""
+
+    def __init__(self, parent, groups: list):
+        super().__init__(parent)
+        self.setWindowTitle("Configuración")
+        self.setMinimumWidth(680)
+        lay = QVBoxLayout(self); lay.setSpacing(10)
+        self.pairs = []
+        for title, boxes in groups:
+            t = QLabel(title); t.setObjectName("dropTitle")
+            lay.addWidget(t)
+            for src in boxes:
+                cb = QCheckBox(src.text()); cb.setChecked(src.isChecked()); cb.setToolTip(src.toolTip())
+                lay.addWidget(cb)
+                self.pairs.append((src, cb))
+            lay.addSpacing(4)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Aceptar")
+        bb.button(QDialogButtonBox.Cancel).setText("Cancelar")
+        bb.accepted.connect(self._accept); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def _accept(self):
+        if not any(cb.isChecked() for src, cb in self.pairs if src.text().startswith(("DaVinci", "Premiere"))):
+            QMessageBox.information(self, "Exportar", "Elegí al menos un formato: Resolve / Final Cut o Premiere.")
+            return
+        self.accept()
+
+    def apply(self):
+        for src, cb in self.pairs:
+            src.setChecked(cb.isChecked())
 
 
 class ProjectDialog(QDialog):

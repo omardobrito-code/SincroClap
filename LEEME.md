@@ -1,8 +1,18 @@
-# SincroClap 0.12.1
+# SincroClap 0.12.2
 
 Sincronización masiva de audio y video para DaVinci Resolve, Premiere Pro y Final Cut Pro (Windows y macOS).
 
 La app analiza una carpeta de videos y una de audios del grabador, encuentra qué audio corresponde a cada clip y en qué punto exacto coincide, y entrega la **línea de tiempo** lista para importar (FCPXML para Resolve y Final Cut, XML para Premiere), más un **informe** con cada par, el método usado y el nivel de confianza.
+
+## Configuración
+
+En el menú **Configuración** (Ctrl+,) se abre una ventana con las opciones que antes estaban en la pantalla principal:
+
+- **Línea de tiempo:** incluir o no los videos que no se pudieron sincronizar (con marcador).
+- **Exportar para:** DaVinci Resolve / Final Cut (.fcpxml) y Premiere Pro (.xml).
+- **Multitrack:** agrupar las pistas del mismo grabador y buscar grabadores adicionales.
+
+Se guardan al tocar **Aceptar**, y también quedan en el proyecto.
 
 ## Proyectos
 
