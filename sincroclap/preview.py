@@ -75,8 +75,8 @@ class Preview(QFrame):
         self.sink.videoFrameChanged.connect(self.video.on_frame)
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 12, 12, 12)
-        lay.setSpacing(8)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(6)
         self.title = QLabel("Previsualización"); self.title.setObjectName("dropTitle")
         self.info = QLabel("Elegí un video en la tabla para verlo acá."); self.info.setObjectName("hint")
         self.info.setWordWrap(True)
@@ -105,7 +105,7 @@ class Preview(QFrame):
 
         # Línea de tiempo del video: forma de onda del audio de cámara + cursor (clic para ir a ese punto)
         self.vwave = WaveformView(self)
-        self.vwave.setMinimumHeight(46)
+        self.vwave.setMinimumHeight(40)
         self.vwave.setMaximumHeight(56)
         self.vwave.show_title = False
         self.vwave.seek.connect(lambda ms: self.player.setPosition(ms))
@@ -135,14 +135,18 @@ class Preview(QFrame):
         self.b_play.setToolTip("Reproducir / pausar (barra espaciadora)\nL adelante · K pausa · J hacia atrás\n"
                                "L o J otra vez: doble de velocidad (2×, 4×, 8×)")
         self.b_next = QPushButton("1 fr ▶︎"); self.b_next.setToolTip("Avanzar un cuadro (tecla →)")
+        self.b_back5 = QPushButton("−5 s"); self.b_back5.setToolTip("Retroceder 5 segundos")
+        self.b_fwd5 = QPushButton("+5 s"); self.b_fwd5.setToolTip("Avanzar 5 segundos")
+        self.b_back5.clicked.connect(lambda: self.jump(-5.0))
+        self.b_fwd5.clicked.connect(lambda: self.jump(5.0))
         self.time = QLabel("00:00:00:00"); self.time.setObjectName("timecode")
         self.speed = QLabel(""); self.speed.setObjectName("timecode")
         self.b_prev.clicked.connect(lambda: self.step(-1))
         self.b_next.clicked.connect(lambda: self.step(1))
         self.b_play.clicked.connect(self.toggle)
-        for b in (self.b_prev, self.b_next):
+        for b in (self.b_back5, self.b_prev, self.b_next, self.b_fwd5):
             b.setObjectName("transport")
-        for b in (self.b_prev, self.b_play, self.b_next):
+        for b in (self.b_back5, self.b_prev, self.b_play, self.b_next, self.b_fwd5):
             mid.addWidget(b)
         left.addWidget(self.time); left.addWidget(self.speed); left.addStretch(1)
         # Volumen (se recuerda entre sesiones)
@@ -194,22 +198,22 @@ class Preview(QFrame):
 
 
         # Corrección rápida de escena / plano / toma
-        form = QGridLayout(); form.setHorizontalSpacing(8)
-        form.addWidget(QLabel("Escena"), 0, 0); form.addWidget(QLabel("Plano"), 0, 1); form.addWidget(QLabel("Toma"), 0, 2)
+        # (en una sola fila, para que el monitor entre completo en pantallas chicas)
+        form = QHBoxLayout(); form.setSpacing(6)
         self.e_scene, self.e_shot, self.e_take = QLineEdit(), QLineEdit(), QLineEdit()
-        for i, e in enumerate((self.e_scene, self.e_shot, self.e_take)):
+        for lab, e in (("Escena", self.e_scene), ("Plano", self.e_shot), ("Toma", self.e_take)):
             e.setMaxLength(6)
+            e.setMinimumWidth(44)
             e.returnPressed.connect(self.apply_slate)
-            form.addWidget(e, 1, i)
+            form.addWidget(QLabel(lab)); form.addWidget(e, 1)
         self.b_apply = QPushButton("Guardar"); self.b_apply.setToolTip("Guardar escena / plano / toma (Enter)")
         self.b_apply.clicked.connect(self.apply_slate)
-        form.addWidget(self.b_apply, 1, 3)
-        self.slate_src = QLabel(""); self.slate_src.setObjectName("hint"); self.slate_src.setWordWrap(True)
-        form.addWidget(self.slate_src, 2, 0, 1, 4)
+        form.addWidget(self.b_apply)
         lay.addLayout(form)
+        self.slate_src = QLabel(""); self.slate_src.setObjectName("hint"); self.slate_src.setWordWrap(True)
 
         rate = QHBoxLayout(); rate.setSpacing(6)
-        rate.addWidget(QLabel("Toma"))
+        rate.addWidget(QLabel("Valoración"))
         self.r_btns = {}
         for key, label, tip in (("buena", "✓ Buena", "Marcar como buena (B)"), ("revisar", "? Revisar", "Marcar para revisar (R)"),
                                 ("no", "✕ No", "Descartar (N)")):
@@ -217,7 +221,8 @@ class Preview(QFrame):
             b.clicked.connect(lambda _=False, k=key: self._rate(k))
             self.r_btns[key] = b
             rate.addWidget(b)
-        rate.addStretch(1)
+        rate.addSpacing(8)
+        rate.addWidget(self.slate_src, 1)
         lay.addLayout(rate)
 
         self.player.positionChanged.connect(self._pos)
@@ -248,7 +253,7 @@ class Preview(QFrame):
 
     # ------------------------------------------------------------------ carga
     def _enable(self, on: bool):
-        for w in (self.source, self.slider, self.b_prev, self.b_play, self.b_next, self.e_scene, self.e_shot,
+        for w in (self.source, self.slider, self.b_prev, self.b_play, self.b_next, self.b_back5, self.b_fwd5, self.e_scene, self.e_shot,
                   self.e_take, self.b_apply, self.b_mark, *self.r_btns.values()):
             w.setEnabled(on)
         self._update_clap_ui()
@@ -529,6 +534,15 @@ class Preview(QFrame):
         self._set_shuttle(0)
         self.player.pause()
         self.player.setPosition(max(0, int(self.player.position() + frames * 1000 / self._fps)))
+
+    def jump(self, secs: float):
+        """−5 s / +5 s: salto sin cambiar si reproduce o está en pausa."""
+        if self.result is None:
+            return
+        self._stop_reverse()
+        d = self.player.duration()
+        pos = int(min(max(0, self.player.position() + secs * 1000), max(0, d - 1)))
+        self.player.setPosition(pos)
 
     def go_start(self):
         """↑: al principio del clip."""

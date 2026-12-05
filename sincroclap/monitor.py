@@ -22,7 +22,7 @@ class VideoView(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumHeight(200)
+        self.setMinimumHeight(110)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self._src: Optional[QImage] = None       # último cuadro sin LUT (para re-aplicar en pausa)
         self._shown: Optional[QImage] = None

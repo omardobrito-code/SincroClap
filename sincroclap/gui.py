@@ -74,8 +74,12 @@ QProgressBar::chunk { background: #f2b544; border-radius: 5px; }
 QTableWidget { background: #1d1e21; color: #e9e7e2; gridline-color: #2c2d31; border: 1px solid #2c2d31; border-radius: 8px; font-size: 12px; }
 QHeaderView::section { background: #222326; color: #9c9a94; border: none; border-bottom: 1px solid #2c2d31; padding: 6px; font-size: 11px; font-weight: 600; }
 QTableWidget::item:selected { background: #2f3035; }
-QPushButton#playBig { min-width: 76px; min-height: 42px; max-height: 46px; font-size: 22px; padding: 0 10px; }
-QPushButton#transport { min-width: 74px; min-height: 42px; font-size: 15px; }
+QPushButton#playBig { min-width: 64px; min-height: 34px; max-height: 40px; font-size: 20px; padding: 0 8px; }
+QPushButton#transport { min-width: 58px; min-height: 34px; max-height: 40px; font-size: 14px; padding: 0 8px; }
+QSplitter::handle { background: #2a2b2f; }
+QSplitter::handle:hover { background: #f5b335; }
+QSplitter::handle:vertical { height: 5px; }
+QSplitter::handle:horizontal { width: 5px; }
 QMenuBar { background: #17181a; color: #e9e7e2; font-size: 13px; padding: 2px 8px; }
 QMenuBar::item { padding: 4px 10px; border-radius: 4px; }
 QMenuBar::item:selected { background: #2c2d31; }
@@ -250,8 +254,14 @@ class MainWindow(QMainWindow):
 
         root = QWidget(); root.setObjectName("root")
         self.setCentralWidget(root)
-        lay = QVBoxLayout(root)
-        lay.setContentsMargins(20, 10, 20, 12)
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(20, 6, 20, 10)
+        outer.setSpacing(8)
+        # Parte de arriba (carpetas, opciones y botones): con barra de desplazamiento propia, para que
+        # la lista y el monitor de abajo siempre se vean completos. Se separa con un divisor arrastrable.
+        topw = QWidget(); topw.setObjectName("root")
+        lay = QVBoxLayout(topw)
+        lay.setContentsMargins(0, 4, 8, 4)
         lay.setSpacing(10)
 
         title = QLabel("SincroClap"); title.setObjectName("title")
@@ -356,7 +366,12 @@ class MainWindow(QMainWindow):
         lay.addLayout(row)
         self.status = QLabel(""); self.status.setObjectName("hint")
         lay.addWidget(self.status)
+        lay.addStretch(1)
 
+        botw = QWidget(); botw.setObjectName("root")
+        lay = QVBoxLayout(botw)
+        lay.setContentsMargins(0, 6, 0, 0)
+        lay.setSpacing(8)
         bar = QHBoxLayout(); bar.setSpacing(10)
         lt = QLabel("Archivos"); lt.setObjectName("dropTitle"); bar.addWidget(lt)
         self.show_kind = QComboBox()
@@ -422,14 +437,33 @@ class MainWindow(QMainWindow):
         self.table.installEventFilter(self)      # barra espaciadora = reproducir / pausa
         split = QSplitter(Qt.Horizontal)
         split.addWidget(self.table)
-        pscroll = QScrollArea(); pscroll.setWidget(self.preview); pscroll.setWidgetResizable(True)
-        pscroll.setFrameShape(QFrame.NoFrame); pscroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        pscroll.setStyleSheet("QScrollArea { background: transparent; }")
-        split.addWidget(pscroll)
+        split.addWidget(self.preview)              # el monitor nunca se recorta: tiene su tamaño mínimo
+        split.setChildrenCollapsible(False)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 2)
         split.setSizes([800, 500])
+        self.hsplit = split
         lay.addWidget(split, 1)
+
+        tscroll = QScrollArea(); tscroll.setWidget(topw); tscroll.setWidgetResizable(True)
+        tscroll.setFrameShape(QFrame.NoFrame); tscroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        tscroll.setStyleSheet("QScrollArea { background: transparent; }")
+        tscroll.setMinimumHeight(70)
+        self.vsplit = QSplitter(Qt.Vertical)
+        self.vsplit.addWidget(tscroll); self.vsplit.addWidget(botw)
+        self.vsplit.setChildrenCollapsible(False)
+        self.vsplit.setStretchFactor(0, 0); self.vsplit.setStretchFactor(1, 1)
+        self.vsplit.setSizes([topw.sizeHint().height(), 600])
+        for sp, key in ((self.vsplit, "divisor_vertical"), (self.hsplit, "divisor_horizontal")):
+            st = self.settings.value(key)
+            if st is not None:
+                try:
+                    sp.restoreState(st)
+                except Exception:
+                    pass
+            sp.splitterMoved.connect(lambda *_, sp=sp, key=key: self.settings.setValue(key, sp.saveState()))
+        outer.addWidget(self.vsplit, 1)
+        lay = outer
 
         end = QHBoxLayout()
         self.summary = QLabel(""); self.summary.setObjectName("hint")

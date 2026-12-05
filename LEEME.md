@@ -1,4 +1,4 @@
-# SincroClap 0.12.0
+# SincroClap 0.12.1
 
 Sincronización masiva de audio y video para DaVinci Resolve, Premiere Pro y Final Cut Pro (Windows y macOS).
 
@@ -112,6 +112,8 @@ A la derecha de la tabla hay un reproductor. Hacé clic en una fila y el video s
   - Al lado se ve si la claqueta está detectada, marcada a mano o sin marcar.
   - Al sincronizar, la marca manual se usa en lugar de la detección automática. Se guarda con **Guardar cambios** y en el proyecto.
 - **Transporte:** **▶ / ⏸** (barra espaciadora) reproduce y pausa. **◀ 1 fr / 1 fr ▶** (← →) avanza o retrocede de a un cuadro. **↑** va al principio del clip y **↓** al final.
+- **−5 s / +5 s:** a los costados de los botones de cuadro, saltan 5 segundos hacia atrás o hacia adelante.
+- **Tamaños:** entre las opciones de arriba y la lista con el monitor hay un divisor que se puede arrastrar, igual que entre la lista y el monitor. Si la parte de arriba queda chica, tiene su propia barra para desplazarse. El monitor siempre se ve completo, con todos sus controles, y la app recuerda dónde dejaste los divisores.
 - **J K L:** **L** reproduce hacia adelante, **K** pausa y **J** reproduce hacia atrás (sin sonido). Al apretar L o J otra vez se duplica la velocidad: 2×, 4×, 8×. Funcionan también desde la lista, con una fila seleccionada.
 - **Volumen:** botón 🔊 para silenciar (tecla **M**) y deslizador; el nivel se recuerda. En pantalla completa, **+** y **−** suben y bajan el volumen.
 - **⛶ Pantalla completa:** botón, tecla **F** o doble clic en el video. Adentro funcionan los mismos atajos (espacio, J K L, ← →, ↑ ↓, C, X, M), y **Esc** o doble clic para salir. Respeta el LUT elegido.
