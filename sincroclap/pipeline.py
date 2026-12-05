@@ -12,7 +12,7 @@ from typing import Callable, Optional
 from .engine import Engine, RunOutput, Settings
 from .fcpxml import write_fcpxml
 from .report import write_csv, write_html
-from .resolve_script import write_script
+from .resolve_script import write_classification, write_script
 from .xmeml import write_xmeml
 
 FORMATS = ("fcpxml", "premiere")
@@ -99,6 +99,8 @@ def export(job: JobOutput, ratings: Optional[set] = None, orders: Optional[set] 
             pass
     if any(f.suffix == ".fcpxml" for f in files):
         write_script(out_dir)       # copia del script de vínculo para Resolve
+        # clasificación para el script de Resolve (escena / plano / toma, valoración, marcadores)
+        write_classification(run.results, [tl + suffix for _o, tl, _b in variants])
     job.files = files
     job.report = out_dir / "informe_sincro.html"
     job.csv = out_dir / "informe_sincro.csv"

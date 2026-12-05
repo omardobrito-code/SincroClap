@@ -1,4 +1,4 @@
-# SincroClap 0.12.7
+# SincroClap 0.13.0
 
 Sincronización masiva de audio y video para DaVinci Resolve, Premiere Pro y Final Cut Pro (Windows y macOS).
 
@@ -199,6 +199,13 @@ Para que al mover un video sus audios lo sigan:
 - **Premiere Pro:** el XML ya trae cada video vinculado (link) con su audio de cámara y todas las pistas sincronizadas.
 - **Final Cut Pro:** los audios llegan como clips conectados al video, que es la forma en que Final Cut los mantiene unidos.
 - **DaVinci Resolve:** el FCPXML no garantiza que Resolve los vincule al importar, así que SincroClap trae un script que lo hace. Instalalo una vez con el botón **Instalar script en Resolve** (si Resolve estaba abierto, reinicialo). Después de importar cada línea de tiempo, andá a **Workspace → Scripts → SincroClap - Vincular audios**. El script vincula cada video con los audios que tiene exactamente debajo y muestra el resultado en Workspace → Console. Está escrito en Lua, que viene incluido en Resolve, así que no requiere instalar nada más. Necesita Resolve 18.5 o posterior. También queda una copia en cada carpeta de resultados, por si preferís copiarlo a mano a la carpeta de scripts de Resolve (`Fusion/Scripts/Utility`).
+
+  El mismo script aplica además la **clasificación** de SincroClap a los clips de la línea de tiempo:
+  - **Scene / Shot / Take** en los metadatos de cada clip (panel Metadata del Media Pool), en videos y audios.
+  - **Valoración como color del clip:** Buena = verde, Revisar = amarillo y No = naranja. Las buenas además quedan marcadas como **Good Take**.
+  - **Marcadores** sobre cada video: uno al principio con "Esc · Plano · Toma · valoración" (o "REVISAR sincro" / "SIN SINCRONIZAR") y otro en el golpe de claqueta. Se ven en la línea de tiempo y en **Index → Markers**.
+
+  Los datos salen de la última exportación de esa línea de tiempo, así que si cambiás valoraciones o escenas, exportá de nuevo y volvé a correr el script (no duplica marcadores). Al abrir SincroClap, si el script instalado es de una versión anterior, se actualiza solo.
 
 En la línea de tiempo, cada video queda con su audio de cámara y, debajo, cada micrófono en su propia pista, ya desplazado. Los marcadores indican:
 

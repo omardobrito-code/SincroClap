@@ -473,6 +473,7 @@ class MainWindow(QMainWindow):
         self.resolve_btn.setToolTip("Agrega 'SincroClap - Vincular audios' en Workspace → Scripts de DaVinci Resolve,\n"
                                     "para vincular cada video con sus audios después de importar la línea de tiempo.")
         self.resolve_btn.clicked.connect(self.install_resolve_script)
+        resolve_script.update_if_installed()          # una versión anterior instalada se actualiza sola
         if resolve_script.is_installed():
             self.resolve_btn.setText("Script de Resolve instalado ✓")
         self.open_report.clicked.connect(lambda: self._open(self.job.report if self.job else None))
