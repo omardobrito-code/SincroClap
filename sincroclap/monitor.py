@@ -18,6 +18,7 @@ from .media import load_audio
 # ----------------------------------------------------------------------------- monitor
 class VideoView(QWidget):
     """Dibuja los cuadros del reproductor aplicando el LUT elegido."""
+    aspect_changed = Signal(float)
     double_clicked = Signal()
 
     def __init__(self, parent=None):
@@ -34,6 +35,19 @@ class VideoView(QWidget):
     def set_lut(self, table: Optional[np.ndarray]):
         self.applier = lutmod.LutApplier(table)
         self._render()
+
+    def shown_width(self) -> int:
+        """Ancho que ocupa la imagen dentro del monitor (0 si no hay imagen)."""
+        if self._src is None:
+            return 0
+        a = self._src.width() / max(1, self._src.height())
+        return int(min(self.width(), self.height() * a))
+
+    def ideal_width(self) -> int:
+        """Ancho que necesita el monitor para mostrar la imagen a su alto actual."""
+        if self._src is None:
+            return 0
+        return int(self.height() * self._src.width() / max(1, self._src.height()))
 
     def set_playing(self, on: bool):
         self.playing = on
@@ -60,6 +74,10 @@ class VideoView(QWidget):
         img = frame.toImage()
         if img.isNull():
             return
+        new_aspect = img.width() / max(1, img.height())
+        if self._src is None or abs(new_aspect - self._src.width() / max(1, self._src.height())) > 0.01:
+            self._src = img
+            self.aspect_changed.emit(new_aspect)
         self._src = img
         self._render()
 

@@ -15,6 +15,7 @@ from .monitor import FullscreenMonitor, LutSelector, VideoView, WaveformView
 
 CLAP_PREROLL = 2.0      # segundos antes del golpe a los que salta el botón «Claqueta»
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QSlider,
     QStackedLayout, QVBoxLayout, QWidget,
 )
@@ -83,6 +84,8 @@ class Preview(QFrame):
         self.title = QLabel("Previsualización"); self.title.setObjectName("dropTitle")
         self.info = QLabel("Elegí un video en la tabla para verlo acá."); self.info.setObjectName("hint")
         self.info.setWordWrap(True)
+        for l in (self.title, self.info):
+            l.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         lay.addWidget(self.title)
         lay.addWidget(self.info)
 
@@ -90,6 +93,8 @@ class Preview(QFrame):
         lut_row.addWidget(QLabel("LUT de monitor"))
         self.lut = LutSelector()
         self.lut.lut_changed.connect(self._lut_changed)
+        self.lut.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.lut.setMinimumContentsLength(10)
         lut_row.addWidget(self.lut, 1)
         lay.addLayout(lut_row)
         try:
@@ -119,6 +124,8 @@ class Preview(QFrame):
         src_row.addWidget(QLabel("Fuente"))
         self.source = QComboBox()
         self.source.currentIndexChanged.connect(self._source_changed)
+        self.source.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.source.setMinimumContentsLength(10)
         src_row.addWidget(self.source, 1)
         lay.addLayout(src_row)
 
@@ -176,8 +183,7 @@ class Preview(QFrame):
         for w_ in (wl, wr):
             w_.layout().setContentsMargins(0, 0, 0, 0)
             w_.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        side = max(wl.sizeHint().width(), wr.sizeHint().width())
-        wl.setMinimumWidth(side); wr.setMinimumWidth(side)
+        self._sides = (wl, wr)
         ctl.addWidget(wl, 0, 0); ctl.addLayout(mid, 0, 1); ctl.addWidget(wr, 0, 2)
         lay.addLayout(ctl)
 
@@ -196,6 +202,7 @@ class Preview(QFrame):
         for b in (self.b_clap, self.b_mark, self.b_unmark):
             clr.addWidget(b)
         self.clap_info = QLabel(""); self.clap_info.setObjectName("hint")
+        self.clap_info.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         clr.addWidget(self.clap_info, 1)
         lay.addLayout(clr)
 
@@ -206,7 +213,7 @@ class Preview(QFrame):
         self.e_scene, self.e_shot, self.e_take = QLineEdit(), QLineEdit(), QLineEdit()
         for lab, e in (("Escena", self.e_scene), ("Plano", self.e_shot), ("Toma", self.e_take)):
             e.setMaxLength(6)
-            e.setMinimumWidth(44)
+            e.setMinimumWidth(30)
             e.returnPressed.connect(self.apply_slate)
             form.addWidget(QLabel(lab)); form.addWidget(e, 1)
         self.b_apply = QPushButton("Guardar"); self.b_apply.setToolTip("Guardar escena / plano / toma (Enter)")
@@ -214,6 +221,7 @@ class Preview(QFrame):
         form.addWidget(self.b_apply)
         lay.addLayout(form)
         self.slate_src = QLabel(""); self.slate_src.setObjectName("hint"); self.slate_src.setWordWrap(True)
+        self.slate_src.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
 
         rate = QHBoxLayout(); rate.setSpacing(6)
         rate.addWidget(QLabel("Valoración"))
@@ -547,6 +555,77 @@ class Preview(QFrame):
         self._set_shuttle(0)
         self.player.pause()
         self.player.setPosition(max(0, int(self.player.position() + frames * 1000 / self._fps)))
+
+    # ------------------------------------------------------------------ tamaño adaptable
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if not getattr(self, "_adapting", False) and e.size().width() != e.oldSize().width():
+            QTimer.singleShot(0, self._adapt)
+
+    def _adapt(self, w: int | None = None):
+        """Los controles se achican con el monitor: botones más bajos y textos cortos si no hay lugar.
+        Se elige el modo más grande que entra en el ancho `w` (por defecto, el ancho actual)."""
+        if getattr(self, "_adapting", False):
+            return
+        self._adapting = True
+        try:
+            w = w or self.width()
+            for mode in ("full", "narrow", "tiny"):
+                self._apply_mode(mode)
+                lay = self.layout()
+                lay.invalidate()
+                lay.activate()
+                if lay.minimumSize().width() <= w:
+                    break
+        finally:
+            self._adapting = False
+
+    def _equal_sides(self):
+        """Los dos costados del transporte, del mismo ancho: así queda centrado bajo la imagen."""
+        wl, wr = self._sides
+        for x in (wl, wr):
+            x.setMinimumWidth(0)
+            x.layout().invalidate()
+        side = max(wl.minimumSizeHint().width(), wr.minimumSizeHint().width())
+        wl.setMinimumWidth(side); wr.setMinimumWidth(side)
+
+    def _apply_mode(self, mode: str):
+        if getattr(self, "_mode", None) == mode and getattr(self, "_mode_h", None) == self.height():
+            return
+        self._mode, self._mode_h = mode, self.height()
+        narrow, tiny = mode != "full", mode == "tiny"
+        bh = max(26, min(40, int(self.height() * 0.05)))     # alto de los botones del transporte
+        fs = 13 if tiny else (14 if narrow else 15)
+        pad = 4 if tiny else (6 if narrow else 8)
+        mw = 30 if tiny else (40 if narrow else 58)
+        for b in (self.b_back5, self.b_prev, self.b_next, self.b_fwd5):
+            b.setStyleSheet(f"min-height:{bh}px; max-height:{bh}px; min-width:{mw}px; font-size:{fs}px; padding:0 {pad}px;")
+        self.b_play.setStyleSheet(f"min-height:{bh}px; max-height:{bh}px; min-width:{mw + 8}px; "
+                                  f"font-size:{fs + 5}px; padding:0 {pad}px;")
+        self.b_prev.setText("◀︎" if tiny else "◀︎ 1 fr"); self.b_next.setText("▶︎" if tiny else "1 fr ▶︎")
+        self.b_back5.setText("−5" if tiny else "−5 s"); self.b_fwd5.setText("+5" if tiny else "+5 s")
+        self.b_mark.setText("◆ Marcar" if narrow else "◆ Marcar claqueta")
+        self.b_unmark.setText("✕ Borrar" if narrow else "✕ Borrar claqueta")
+        self.vol.setFixedWidth(60 if narrow else 90)
+        self.vol.setVisible(not tiny)                 # en muy chico queda solo el botón de silencio
+        for b in (self.b_mute, self.b_full):
+            b.setFixedWidth(34 if narrow else 40)
+            b.setStyleSheet("padding: 0;")
+        for _ in range(3):                             # que los botones recalculen su tamaño ya
+            QApplication.sendPostedEvents()
+        self._equal_sides()
+        for _ in range(2):
+            QApplication.sendPostedEvents()
+
+    def ideal_width(self) -> int:
+        """Ancho del panel para que los controles no pasen del ancho de la imagen (0 = sin imagen)."""
+        if self.stack.currentWidget() is not self.video:
+            return 0
+        iw = self.video.ideal_width()
+        if not iw:
+            return 0
+        m = self.layout().contentsMargins()
+        return iw + m.left() + m.right()
 
     def jump(self, secs: float):
         """−5 s / +5 s: salto sin cambiar si reproduce o está en pausa."""

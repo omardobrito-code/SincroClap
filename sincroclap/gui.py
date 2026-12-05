@@ -267,6 +267,7 @@ class MainWindow(QMainWindow):
         title = QLabel("SincroClap"); title.setObjectName("title")
         sub = QLabel("Sincronización masiva de audio y video para DaVinci Resolve, Premiere y Final Cut · forma de onda, claqueta y multitrack")
         sub.setObjectName("subtitle")
+        self.subtitle = sub
         head = QHBoxLayout(); head.setSpacing(14)
         logo_path = Path(__file__).with_name("logo.png")
         if logo_path.exists():
@@ -299,7 +300,8 @@ class MainWindow(QMainWindow):
             w_.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
             info.addWidget(l, k, 0); info.addWidget(w_, k, 1)
         info.setColumnStretch(1, 1)
-        lay.addLayout(info)
+        # (el resumen no se muestra: debajo del logo van directamente los botones; las carpetas y los
+        #  ajustes se ven en Archivo → Importar… y en Ajustes del proyecto)
         for sig in (self.vzone.changed, self.azone.changed, self.mode.currentIndexChanged, self.name.textChanged,
                     self.secs.valueChanged, self.out.textChanged):
             sig.connect(self._update_info)
@@ -441,6 +443,12 @@ class MainWindow(QMainWindow):
                     pass
             sp.splitterMoved.connect(lambda *_, sp=sp, key=key: self.settings.setValue(key, sp.saveState()))
         outer.addWidget(self.vsplit, 1)
+        # El monitor se ajusta al ancho real de la imagen: si el video ya no puede crecer (lo limita el alto),
+        # el espacio sobrante a los costados pasa a la lista.
+        self._fit_timer = QTimer(self); self._fit_timer.setSingleShot(True); self._fit_timer.setInterval(120)
+        self._fit_timer.timeout.connect(self._fit_preview)
+        self.vsplit.splitterMoved.connect(lambda *_: self._fit_timer.start())
+        self.preview.video.aspect_changed.connect(lambda *_: self._fit_timer.start())
         lay = outer
 
         end = QHBoxLayout()
@@ -921,6 +929,24 @@ class MainWindow(QMainWindow):
             "Cada video queda vinculado con sus audios. Si Resolve estaba abierto, reinicialo "
             "para que aparezca el script.\n\n"
             f"Se instaló en:\n{p}")
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if hasattr(self, "subtitle"):
+            self.subtitle.setVisible(self.height() >= 860)     # en pantallas bajas, más lugar para el monitor
+        if hasattr(self, "_fit_timer"):
+            self._fit_timer.start()
+
+    def _fit_preview(self):
+        ideal = self.preview.ideal_width()
+        if not ideal:
+            return
+        sizes = self.hsplit.sizes()
+        total = sum(sizes)
+        self.preview._adapt(ideal)                  # controles al tamaño de la imagen
+        want = max(ideal, self.preview.minimumSizeHint().width())
+        if sizes[1] > want + 6 and total - want >= self.table.minimumSizeHint().width():
+            self.hsplit.setSizes([total - want, want])
 
     def _update_info(self, *_):
         none = "<span style='color:#6b6a66'>sin elegir — Archivo → Importar…</span>"
