@@ -1029,10 +1029,11 @@ class MainWindow(QMainWindow):
         self.preview._adapt(ideal)                  # controles al tamaño de la imagen
         # El panel mide lo mismo que la imagen (crece o se achica), sin dejar la lista más angosta que 360 px.
         # El alto del video no depende del ancho del panel, así que el resultado es siempre el mismo.
-        want = max(ideal, self.preview.minimumSizeHint().width())
+        pmin = self.preview.min_width()
+        want = max(ideal, pmin)
         want = min(want, total - max(360, self.table.minimumSizeHint().width()))
-        want = max(want, self.preview.minimumSizeHint().width())
-        if abs(sizes[1] - want) > 4:
+        want = max(want, pmin)
+        if abs(sizes[1] - want) > 10:                 # diferencias chicas no se corrigen (evita oscilar)
             self.hsplit.setSizes([total - want, want])
             self._fit_rounds = getattr(self, "_fit_rounds", 0) + 1
             if self._fit_rounds < 4:                 # revisar una vez más cuando el monitor termine de acomodarse

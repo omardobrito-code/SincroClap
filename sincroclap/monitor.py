@@ -29,6 +29,7 @@ class VideoView(QWidget):
         self._shown: Optional[QImage] = None
         self._frame: Optional[QVideoFrame] = None
         self._scheduled = False
+        self._aspect: Optional[float] = None
         self.playing = False
         self.applier = lutmod.LutApplier()
 
@@ -43,11 +44,21 @@ class VideoView(QWidget):
         a = self._src.width() / max(1, self._src.height())
         return int(min(self.width(), self.height() * a))
 
+    def set_aspect(self, a: float):
+        """Proporción del clip según sus metadatos (no la de cada cuadro: algunos decodificadores entregan
+        cuadros con relleno, 3840×2176 en vez de 3840×2160, y eso hacía saltar el ancho del monitor)."""
+        if not a or a <= 0:
+            return
+        if self._aspect is None or abs(a - self._aspect) / self._aspect > 0.005:
+            self._aspect = a
+            self.aspect_changed.emit(a)
+
     def ideal_width(self) -> int:
         """Ancho que necesita el monitor para mostrar la imagen a su alto actual."""
-        if self._src is None:
+        a = self._aspect or (self._src.width() / max(1, self._src.height()) if self._src is not None else None)
+        if not a:
             return 0
-        return int(self.height() * self._src.width() / max(1, self._src.height()))
+        return int(self.height() * a)
 
     def set_playing(self, on: bool):
         self.playing = on
@@ -74,10 +85,6 @@ class VideoView(QWidget):
         img = frame.toImage()
         if img.isNull():
             return
-        new_aspect = img.width() / max(1, img.height())
-        if self._src is None or abs(new_aspect - self._src.width() / max(1, self._src.height())) > 0.01:
-            self._src = img
-            self.aspect_changed.emit(new_aspect)
         self._src = img
         self._render()
 

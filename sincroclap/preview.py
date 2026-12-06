@@ -475,6 +475,9 @@ class Preview(QFrame):
         self.stack.setCurrentIndex(0 if kind == "video" else 1)
         if kind == "video":
             self.video.clear()
+            v = self.result.video
+            if v.width and v.height:
+                self.video.set_aspect(v.width / v.height)
             self.vwave.set_file(path, "")
         else:
             self.wave.set_file(path, path.name)
@@ -589,16 +592,29 @@ class Preview(QFrame):
             return
         self._adapting = True
         try:
+            if not getattr(self, "_mins", None):
+                self._calibrate()
             w = w or self.width()
-            for mode in ("full", "narrow", "tiny"):
-                self._apply_mode(mode)
-                lay = self.layout()
-                lay.invalidate()
-                lay.activate()
-                if lay.minimumSize().width() <= w:
-                    break
+            mode = next((m for m in ("full", "narrow", "tiny") if self._mins[m] <= w), "tiny")
+            self._apply_mode(mode)
         finally:
             self._adapting = False
+
+    def min_width(self) -> int:
+        """Ancho mínimo del panel con el modo actual (medido al calibrar, sin esperar a que Qt se acomode)."""
+        mins = getattr(self, "_mins", None) or {}
+        return mins.get(getattr(self, "_mode", None) or "tiny", self.minimumSizeHint().width())
+
+    def _calibrate(self):
+        """Mide una sola vez cuánto ancho necesita cada modo (y el de los costados del transporte)."""
+        self._mins, self._side_w = {}, {}
+        for mode in ("full", "narrow", "tiny"):
+            self._mode = None
+            self._apply_mode(mode, measure=True)
+            lay = self.layout()
+            lay.invalidate(); lay.activate()
+            self._mins[mode] = lay.minimumSize().width()
+        self._mode = None
 
     def _equal_sides(self):
         """Los dos costados del transporte, del mismo ancho: así queda centrado bajo la imagen."""
@@ -609,7 +625,7 @@ class Preview(QFrame):
         side = max(wl.minimumSizeHint().width(), wr.minimumSizeHint().width())
         wl.setMinimumWidth(side); wr.setMinimumWidth(side)
 
-    def _apply_mode(self, mode: str):
+    def _apply_mode(self, mode: str, measure: bool = False):
         if getattr(self, "_mode", None) == mode and getattr(self, "_mode_h", None) == self.height():
             return
         self._mode, self._mode_h = mode, self.height()
@@ -631,11 +647,17 @@ class Preview(QFrame):
         for b in (self.b_mute, self.b_full):
             b.setFixedWidth(34 if narrow else 40)
             b.setStyleSheet(f"padding: 0; min-height:{bh}px; max-height:{bh}px; font-size:{fs}px;")
-        for _ in range(3):                             # que los botones recalculen su tamaño ya
-            QApplication.sendPostedEvents()
-        self._equal_sides()
-        for _ in range(2):
-            QApplication.sendPostedEvents()
+        wl, wr = self._sides
+        if measure:                                    # solo al calibrar: que los botones recalculen su tamaño ya
+            for _ in range(3):
+                QApplication.sendPostedEvents()
+            self._equal_sides()
+            for _ in range(2):
+                QApplication.sendPostedEvents()
+            self._side_w[mode] = wl.minimumWidth()
+        else:
+            side = self._side_w.get(mode, 0)
+            wl.setMinimumWidth(side); wr.setMinimumWidth(side)
 
     def ideal_width(self) -> int:
         """Ancho del panel para que los controles no pasen del ancho de la imagen (0 = sin imagen)."""
